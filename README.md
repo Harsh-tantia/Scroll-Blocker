@@ -25,6 +25,14 @@ Android 13+ restricts accessibility for apps installed from an APK file:
 2. Tap the **⋮** menu (top right) > **Allow restricted settings**.
 3. Go back to Accessibility settings and switch it on.
 
+## ON / OFF switch and Instagram Home blocking
+
+- **Blocking ON / OFF** (top switch in the app) pauses or resumes everything instantly. Once the
+  Accessibility service is enabled you never need to go back to Accessibility settings to turn it off.
+- **Also block Instagram Home feed**: when on, the Home tab's feed is covered by a dark box. The bottom
+  tabs (Search, Reels-redirect, Messages, Profile) stay usable. If Instagram changes its layout and the
+  box is misplaced, adjust `HOME_TOP_BAR_DP` in `ScrollBlockerService.kt`.
+
 ## If it stops working after an Instagram/YouTube update
 
 Those apps sometimes rename internal view IDs. Update the ID lists at the bottom of
