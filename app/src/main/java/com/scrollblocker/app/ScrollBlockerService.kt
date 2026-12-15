@@ -2,6 +2,7 @@ package com.scrollblocker.app
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -12,16 +13,6 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 
-/**
- * Blocks short-video feeds without closing or scrolling the apps:
- *  - Instagram: full-screen Reels viewer -> taps Home. Reels inside the Home feed / Explore
- *    are covered by a plain dark box, so only normal posts stay visible. Tapping a covered
- *    reel can't open it (you are sent back to Home).
- *  - YouTube: Shorts -> taps Home.
- *  - Instagram Home feed (optional switch in the app): covered by a plain box, bottom tabs stay usable.
- *  - Master ON/OFF switch in the app pauses everything without touching Accessibility settings.
- *  - Snapchat: Spotlight tab -> moves you to the Chat tab.
- */
 class ScrollBlockerService : AccessibilityService() {
 
     private var lastActionAt = 0L
@@ -29,22 +20,49 @@ class ScrollBlockerService : AccessibilityService() {
     private val covers = mutableListOf<View>()
     private var homeCover: View? = null
 
+    private val prefs: SharedPreferences
+        get() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    // Reacts the moment a switch in the app is flipped
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == KEY_ENABLED || key == KEY_BLOCK_HOME) applyState()
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        prefs.registerOnSharedPreferenceChangeListener(prefListener)
+        applyState()
+    }
+
+    override fun onDestroy() {
+        prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+        clearCovers()
+        super.onDestroy()
+    }
+
+    /** OFF = remove every box now and stop listening to screen events completely. */
+    private fun applyState() {
+        val on = prefs.getBoolean(KEY_ENABLED, true)
+        if (!on) clearCovers()
+        else if (!prefs.getBoolean(KEY_BLOCK_HOME, true)) clearHomeCover()
+        serviceInfo?.let { info ->
+            info.eventTypes = if (on) EVENT_TYPES else 0
+            serviceInfo = info
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
 
-        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        // Master switch (in the app): when OFF, do nothing and remove any boxes still on screen
         if (!prefs.getBoolean(KEY_ENABLED, true)) {
             clearCovers()
             return
         }
         val blockHome = prefs.getBoolean(KEY_BLOCK_HOME, true)
 
-        // Left Instagram -> remove any covers right away
         if (pkg != INSTAGRAM) clearCovers()
         if (pkg != INSTAGRAM && pkg != YOUTUBE && pkg != SNAPCHAT) return
 
-        // Snapchat: the moment the Spotlight tab is tapped, go to Chat instead
         if (pkg == SNAPCHAT && event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             val src = event.source
             if (src != null && labelHas(src, "spotlight", 3)) {
@@ -63,15 +81,12 @@ class ScrollBlockerService : AccessibilityService() {
         when (pkg) {
             INSTAGRAM -> {
                 if (selectedBottomTab(root, "reels")) {
-                    // You tapped the Reels tab itself -> go to Home
                     clearCovers()
-                    tapHome(root, pkg)
+                    leaveReelsTab(root, blockHome)
                 } else if (anyBigVisible(root, INSTAGRAM_REELS_IDS)) {
-                    // A reel was opened from Explore / feed / profile -> go back to where you were
                     clearCovers()
                     goBack()
                 } else if (blockHome && selectedBottomTab(root, "home")) {
-                    // Instagram Home feed: hide it completely (tabs at the bottom stay usable)
                     clearReelCovers()
                     val r = homeFeedRect(root)
                     if (r != null) updateHomeCover(r) else clearHomeCover()
@@ -139,7 +154,6 @@ class ScrollBlockerService : AccessibilityService() {
         return false
     }
 
-    /** True if this node, or one of its children (up to [levels] deep), is labelled with [word]. */
     private fun labelHas(node: AccessibilityNodeInfo?, word: String, levels: Int): Boolean {
         if (node == null) return false
         val label = (node.contentDescription ?: node.text)?.toString()?.lowercase()
@@ -151,20 +165,17 @@ class ScrollBlockerService : AccessibilityService() {
         return false
     }
 
-    /** Collects on-screen bounds of big feed items described as "Reel by ...". Small grid thumbnails are ignored. */
     private fun collectInlineReels(node: AccessibilityNodeInfo?, out: MutableList<Rect>, depth: Int = 0) {
         if (node == null || depth > MAX_DEPTH + 10) return
 
         val desc = node.contentDescription?.toString()?.trim()?.lowercase()
-        // Not requiring isVisibleToUser: a reel just below/above the screen edge is covered
-        // before it slides in, so no sliver is ever seen.
         if (desc != null && desc.startsWith("reel by")) {
             val r = Rect()
             node.getBoundsInScreen(r)
             val dm = resources.displayMetrics
             if (r.height() > dm.heightPixels * 0.25) {
                 val pad = (COVER_PAD_DP * dm.density).toInt()
-                r.inset(0, -pad) // cover a bit more than the reel to hide any lag while scrolling
+                r.inset(0, -pad)
                 if (r.intersect(0, 0, dm.widthPixels, dm.heightPixels) && r.height() > 0) out.add(r)
                 return
             }
@@ -172,7 +183,7 @@ class ScrollBlockerService : AccessibilityService() {
         for (i in 0 until node.childCount) collectInlineReels(node.getChild(i), out, depth + 1)
     }
 
-    // ---- Covers (plain dark boxes over feed reels) -----------------------------------
+    // ---- Covers ----------------------------------------------------------------------
 
     private fun updateCovers(rects: List<Rect>) {
         try {
@@ -289,8 +300,8 @@ class ScrollBlockerService : AccessibilityService() {
     // ---- Actions ---------------------------------------------------------------------
 
     private fun count() {
-        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        prefs.edit().putInt(KEY_COUNT, prefs.getInt(KEY_COUNT, 0) + 1).apply()
+        val p = prefs
+        p.edit().putInt(KEY_COUNT, p.getInt(KEY_COUNT, 0) + 1).apply()
     }
 
     private fun tapHome(root: AccessibilityNodeInfo, pkg: String) {
@@ -298,6 +309,16 @@ class ScrollBlockerService : AccessibilityService() {
         val home = findBottomTab(root, "Home", if (pkg == INSTAGRAM) "$INSTAGRAM:id/feed_tab" else null) ?: return
         lastActionAt = System.currentTimeMillis()
         if (clickNode(home)) count()
+    }
+
+    /** Reels tab -> Search tab when Home is blocked too, otherwise Home. */
+    private fun leaveReelsTab(root: AccessibilityNodeInfo, blockHome: Boolean) {
+        if (System.currentTimeMillis() - lastActionAt < COOLDOWN_MS) return
+        val tab = (if (blockHome) findBottomTab(root, "Search", "$INSTAGRAM:id/search_tab") else null)
+            ?: findBottomTab(root, "Home", "$INSTAGRAM:id/feed_tab")
+            ?: return
+        lastActionAt = System.currentTimeMillis()
+        if (clickNode(tab)) count()
     }
 
     private fun goBack() {
@@ -311,7 +332,7 @@ class ScrollBlockerService : AccessibilityService() {
         lastActionAt = System.currentTimeMillis()
         val chat = findBottomTab(root, "Chat", null)
         if (chat != null && clickNode(chat)) count()
-        else if (performGlobalAction(GLOBAL_ACTION_BACK)) count() // from Spotlight, Back goes to Camera
+        else if (performGlobalAction(GLOBAL_ACTION_BACK)) count()
     }
 
     private fun findBottomTab(root: AccessibilityNodeInfo, label: String, viewId: String?): AccessibilityNodeInfo? {
@@ -340,12 +361,17 @@ class ScrollBlockerService : AccessibilityService() {
     companion object {
         const val PREFS = "scroll_blocker"
         const val KEY_COUNT = "blocked_count"
-        const val KEY_ENABLED = "blocking_enabled"      // master ON/OFF switch
-        const val KEY_BLOCK_HOME = "block_instagram_home" // hide Instagram Home feed
+        const val KEY_ENABLED = "blocking_enabled"
+        const val KEY_BLOCK_HOME = "block_instagram_home"
 
         private const val INSTAGRAM = "com.instagram.android"
         private const val YOUTUBE = "com.google.android.youtube"
         private const val SNAPCHAT = "com.snapchat.android"
+
+        private const val EVENT_TYPES = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+            AccessibilityEvent.TYPE_VIEW_SCROLLED or
+            AccessibilityEvent.TYPE_VIEW_CLICKED
 
         private const val COOLDOWN_MS = 1200L
         private const val SCAN_INTERVAL_MS = 30L
@@ -353,7 +379,6 @@ class ScrollBlockerService : AccessibilityService() {
         private const val HOME_TOP_BAR_DP = 56
         private const val MAX_DEPTH = 25
 
-        // View IDs can change when the apps update. The tab / "Reel by" checks are the backup.
         private val INSTAGRAM_REELS_IDS = listOf(
             "com.instagram.android:id/clips_viewer_view_pager",
             "com.instagram.android:id/clips_viewer_fragment_container",
