@@ -18,6 +18,8 @@ import android.widget.TextView
  *    are covered by a plain dark box, so only normal posts stay visible. Tapping a covered
  *    reel can't open it (you are sent back to Home).
  *  - YouTube: Shorts -> taps Home.
+ *  - Instagram Home feed (optional switch in the app): covered by a plain box, bottom tabs stay usable.
+ *  - Master ON/OFF switch in the app pauses everything without touching Accessibility settings.
  *  - Snapchat: Spotlight tab -> moves you to the Chat tab.
  */
 class ScrollBlockerService : AccessibilityService() {
@@ -25,9 +27,18 @@ class ScrollBlockerService : AccessibilityService() {
     private var lastActionAt = 0L
     private var lastScanAt = 0L
     private val covers = mutableListOf<View>()
+    private var homeCover: View? = null
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
+
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Master switch (in the app): when OFF, do nothing and remove any boxes still on screen
+        if (!prefs.getBoolean(KEY_ENABLED, true)) {
+            clearCovers()
+            return
+        }
+        val blockHome = prefs.getBoolean(KEY_BLOCK_HOME, true)
 
         // Left Instagram -> remove any covers right away
         if (pkg != INSTAGRAM) clearCovers()
@@ -59,7 +70,13 @@ class ScrollBlockerService : AccessibilityService() {
                     // A reel was opened from Explore / feed / profile -> go back to where you were
                     clearCovers()
                     goBack()
+                } else if (blockHome && selectedBottomTab(root, "home")) {
+                    // Instagram Home feed: hide it completely (tabs at the bottom stay usable)
+                    clearReelCovers()
+                    val r = homeFeedRect(root)
+                    if (r != null) updateHomeCover(r) else clearHomeCover()
                 } else {
+                    clearHomeCover()
                     val rects = mutableListOf<Rect>()
                     collectInlineReels(root, rects)
                     updateCovers(rects)
@@ -197,6 +214,69 @@ class ScrollBlockerService : AccessibilityService() {
     }
 
     private fun clearCovers() {
+        clearReelCovers()
+        clearHomeCover()
+    }
+
+    /** Area of the Instagram Home screen between the top bar (logo / DMs) and the bottom tab bar. */
+    private fun homeFeedRect(root: AccessibilityNodeInfo): Rect? {
+        val dm = resources.displayMetrics
+        val tab = root.findAccessibilityNodeInfosByViewId("$INSTAGRAM:id/feed_tab").firstOrNull()
+        val bottom = if (tab != null) {
+            val tr = Rect()
+            tab.getBoundsInScreen(tr)
+            tr.top
+        } else {
+            (dm.heightPixels * 0.92f).toInt()
+        }
+        val sbId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val statusBar = if (sbId > 0) resources.getDimensionPixelSize(sbId) else (24 * dm.density).toInt()
+        val top = statusBar + (HOME_TOP_BAR_DP * dm.density).toInt()
+        return if (bottom - top > dm.heightPixels * 0.3f) Rect(0, top, dm.widthPixels, bottom) else null
+    }
+
+    private fun updateHomeCover(r: Rect) {
+        try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val params = WindowManager.LayoutParams(
+                r.width(), r.height(),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                // Touchable on purpose: swallows scrolls/taps so the hidden feed can't be used
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.OPAQUE
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = r.left
+                y = r.top
+            }
+            val existing = homeCover
+            if (existing != null) {
+                wm.updateViewLayout(existing, params)
+            } else {
+                val v = TextView(this).apply {
+                    setBackgroundColor(Color.parseColor("#121212"))
+                    setTextColor(Color.parseColor("#777777"))
+                    text = "Home feed blocked\nUse Search, Messages or Profile"
+                    textSize = 16f
+                    gravity = Gravity.CENTER
+                }
+                wm.addView(v, params)
+                homeCover = v
+            }
+        } catch (_: Exception) {
+            clearHomeCover()
+        }
+    }
+
+    private fun clearHomeCover() {
+        val v = homeCover ?: return
+        homeCover = null
+        runCatching { (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v) }
+    }
+
+    private fun clearReelCovers() {
         if (covers.isEmpty()) return
         try {
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -260,6 +340,8 @@ class ScrollBlockerService : AccessibilityService() {
     companion object {
         const val PREFS = "scroll_blocker"
         const val KEY_COUNT = "blocked_count"
+        const val KEY_ENABLED = "blocking_enabled"      // master ON/OFF switch
+        const val KEY_BLOCK_HOME = "block_instagram_home" // hide Instagram Home feed
 
         private const val INSTAGRAM = "com.instagram.android"
         private const val YOUTUBE = "com.google.android.youtube"
@@ -268,6 +350,7 @@ class ScrollBlockerService : AccessibilityService() {
         private const val COOLDOWN_MS = 1200L
         private const val SCAN_INTERVAL_MS = 30L
         private const val COVER_PAD_DP = 48
+        private const val HOME_TOP_BAR_DP = 56
         private const val MAX_DEPTH = 25
 
         // View IDs can change when the apps update. The tab / "Reel by" checks are the backup.
