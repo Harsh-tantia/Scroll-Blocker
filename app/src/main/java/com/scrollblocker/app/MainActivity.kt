@@ -1,115 +1,315 @@
 package com.scrollblocker.app
 
-import android.app.Activity
-import android.content.ComponentName
+import android.accessibilityservice.AccessibilityService
 import android.content.Context
-import android.content.Intent
-import android.graphics.Typeface
-import android.os.Bundle
-import android.provider.Settings
+import android.content.SharedPreferences
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.view.Gravity
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.Switch
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 
-/**
- * One simple screen:
- *  - master ON/OFF switch (pauses blocking without visiting Accessibility settings)
- *  - switch to also block the Instagram Home feed
- *  - button to open Accessibility settings (needed once, to enable the service)
- */
-class MainActivity : Activity() {
+class ScrollBlockerService : AccessibilityService() {
 
-    private lateinit var status: TextView
-    private lateinit var count: TextView
-    private lateinit var masterSwitch: Switch
-    private lateinit var homeSwitch: Switch
+    private var lastActionAt = 0L
+    private var lastScanAt = 0L
+    private val covers = mutableListOf<View>()
 
-    private val prefs by lazy { getSharedPreferences(ScrollBlockerService.PREFS, Context.MODE_PRIVATE) }
+    private val prefs: SharedPreferences
+        get() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    // Reacts the moment a switch in the app is flipped
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == KEY_ENABLED || key == KEY_BLOCK_HOME) applyState()
+    }
 
-        val pad = (24 * resources.displayMetrics.density).toInt()
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        prefs.registerOnSharedPreferenceChangeListener(prefListener)
+        applyState()
+    }
 
-        val title = TextView(this).apply {
-            text = "Scroll Blocker"
-            textSize = 28f
-            setTypeface(typeface, Typeface.BOLD)
+    override fun onDestroy() {
+        prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+        clearCovers()
+        super.onDestroy()
+    }
+
+    /** OFF = remove every box now and stop listening to screen events completely. */
+    private fun applyState() {
+        val on = prefs.getBoolean(KEY_ENABLED, true)
+        if (!on) clearCovers()
+        serviceInfo?.let { info ->
+            info.eventTypes = if (on) EVENT_TYPES else 0
+            serviceInfo = info
         }
-        status = TextView(this).apply { textSize = 18f; setPadding(0, pad, 0, 0) }
-        count = TextView(this).apply { textSize = 15f; setPadding(0, pad / 2, 0, pad) }
+    }
 
-        masterSwitch = Switch(this).apply {
-            text = "Blocking ON / OFF"
-            textSize = 18f
-            setPadding(0, pad / 3, 0, pad / 3)
-            isChecked = prefs.getBoolean(ScrollBlockerService.KEY_ENABLED, true)
-            setOnCheckedChangeListener { _, on ->
-                prefs.edit().putBoolean(ScrollBlockerService.KEY_ENABLED, on).apply()
-                updateStatus()
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString() ?: return
+
+        if (!prefs.getBoolean(KEY_ENABLED, true)) {
+            clearCovers()
+            return
+        }
+        val blockHome = prefs.getBoolean(KEY_BLOCK_HOME, true)
+
+        if (pkg != INSTAGRAM) clearCovers()
+        if (pkg != INSTAGRAM && pkg != YOUTUBE && pkg != SNAPCHAT) return
+
+        if (pkg == SNAPCHAT && event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            val src = event.source
+            if (src != null && labelHas(src, "spotlight", 3)) {
+                rootInActiveWindow?.let { leaveSpotlight(it) }
+                return
             }
         }
-        homeSwitch = Switch(this).apply {
-            text = "Also block Instagram Home feed"
-            textSize = 16f
-            setPadding(0, pad / 3, 0, pad / 3)
-            isChecked = prefs.getBoolean(ScrollBlockerService.KEY_BLOCK_HOME, true)
-            setOnCheckedChangeListener { _, on ->
-                prefs.edit().putBoolean(ScrollBlockerService.KEY_BLOCK_HOME, on).apply()
+
+        val now = System.currentTimeMillis()
+        if (now - lastScanAt < SCAN_INTERVAL_MS) return
+        lastScanAt = now
+
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != pkg) return
+
+        when (pkg) {
+            INSTAGRAM -> {
+                if (selectedBottomTab(root, "reels")) {
+                    // Reels tab -> straight to Messages
+                    clearCovers()
+                    goToMessages(root)
+                } else if (anyBigVisible(root, INSTAGRAM_REELS_IDS)) {
+                    // A reel opened from Explore / profile -> go back
+                    clearCovers()
+                    goBack()
+                } else if (blockHome && selectedBottomTab(root, "home")) {
+                    // Home tab -> straight to Messages (no "blocked" page shown)
+                    clearCovers()
+                    goToMessages(root)
+                } else {
+                    val rects = mutableListOf<Rect>()
+                    collectInlineReels(root, rects)
+                    updateCovers(rects)
+                }
+            }
+            YOUTUBE -> {
+                if (anyBigVisible(root, YOUTUBE_SHORTS_IDS) || selectedBottomTab(root, "shorts")) {
+                    tapHome(root, pkg)
+                }
+            }
+            SNAPCHAT -> {
+                if (selectedBottomTab(root, "spotlight", loose = true)) leaveSpotlight(root)
             }
         }
+    }
 
-        val info = TextView(this).apply {
-            text = "Blocks Instagram Reels and YouTube Shorts. With the Home feed switch on, the " +
-                "Instagram Home feed is hidden too (Search, Messages and Profile still work). " +
-                "Turn the top switch OFF to pause everything — no need to go to Accessibility settings."
-            textSize = 15f
-            setPadding(0, pad / 2, 0, pad)
+    override fun onInterrupt() {
+        clearCovers()
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        clearCovers()
+        return super.onUnbind(intent)
+    }
+
+    // ---- Detection -------------------------------------------------------------------
+
+    private fun anyBigVisible(root: AccessibilityNodeInfo, ids: List<String>): Boolean {
+        val h = resources.displayMetrics.heightPixels
+        for (id in ids) {
+            for (n in root.findAccessibilityNodeInfosByViewId(id)) {
+                if (!n.isVisibleToUser) continue
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                if (r.height() > h * 0.5) return true
+            }
         }
-        val button = Button(this).apply {
-            text = "Open Accessibility settings"
-            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        return false
+    }
+
+    private fun selectedBottomTab(
+        node: AccessibilityNodeInfo?, name: String, depth: Int = 0, loose: Boolean = false
+    ): Boolean {
+        if (node == null || depth > MAX_DEPTH) return false
+
+        if (node.isSelected || (loose && node.isChecked)) {
+            val label = (node.contentDescription ?: node.text)?.toString()?.trim()?.lowercase()
+            val match = label != null &&
+                (label == name || label.startsWith("$name,") || label.startsWith("$name tab") ||
+                    (loose && label.contains(name)))
+            if (match) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.centerY() > resources.displayMetrics.heightPixels * 0.75) return true
+            }
         }
-
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(pad, pad, pad, pad)
-            addView(title)
-            addView(status)
-            addView(count)
-            addView(masterSwitch)
-            addView(homeSwitch)
-            addView(info)
-            addView(button)
-        })
+        for (i in 0 until node.childCount) {
+            if (selectedBottomTab(node.getChild(i), name, depth + 1, loose)) return true
+        }
+        return false
     }
 
-    override fun onResume() {
-        super.onResume()
-        masterSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_ENABLED, true)
-        homeSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_BLOCK_HOME, true)
-        updateStatus()
-        val n = prefs.getInt(ScrollBlockerService.KEY_COUNT, 0)
-        count.text = "Blocked so far: $n"
+    private fun labelHas(node: AccessibilityNodeInfo?, word: String, levels: Int): Boolean {
+        if (node == null) return false
+        val label = (node.contentDescription ?: node.text)?.toString()?.lowercase()
+        if (label != null && label.contains(word)) return true
+        if (levels <= 0) return false
+        for (i in 0 until node.childCount) {
+            if (labelHas(node.getChild(i), word, levels - 1)) return true
+        }
+        return false
     }
 
-    private fun updateStatus() {
-        val service = isServiceEnabled()
-        val enabled = prefs.getBoolean(ScrollBlockerService.KEY_ENABLED, true)
-        status.text = when {
-            !service -> "Status: OFF — turn on “Scroll Blocker” in Accessibility settings (one time)"
-            !enabled -> "Status: PAUSED ⏸ (switch below is OFF)"
-            else -> "Status: ON ✅"
+    private fun collectInlineReels(node: AccessibilityNodeInfo?, out: MutableList<Rect>, depth: Int = 0) {
+        if (node == null || depth > MAX_DEPTH + 10) return
+
+        val desc = node.contentDescription?.toString()?.trim()?.lowercase()
+        if (desc != null && desc.startsWith("reel by")) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            val dm = resources.displayMetrics
+            if (r.height() > dm.heightPixels * 0.25) {
+                val pad = (COVER_PAD_DP * dm.density).toInt()
+                r.inset(0, -pad)
+                if (r.intersect(0, 0, dm.widthPixels, dm.heightPixels) && r.height() > 0) out.add(r)
+                return
+            }
+        }
+        for (i in 0 until node.childCount) collectInlineReels(node.getChild(i), out, depth + 1)
+    }
+
+    // ---- Covers (plain dark boxes over feed reels) -----------------------------------
+
+    private fun updateCovers(rects: List<Rect>) {
+        try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+            while (covers.size > rects.size) wm.removeView(covers.removeAt(covers.size - 1))
+
+            rects.forEachIndexed { i, r ->
+                val params = WindowManager.LayoutParams(
+                    r.width(), r.height(),
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.OPAQUE
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = r.left
+                    y = r.top
+                }
+                if (i < covers.size) {
+                    wm.updateViewLayout(covers[i], params)
+                } else {
+                    val v = TextView(this).apply {
+                        setBackgroundColor(Color.parseColor("#121212"))
+                        setTextColor(Color.parseColor("#555555"))
+                        text = "Reel hidden"
+                        textSize = 14f
+                        gravity = Gravity.CENTER
+                    }
+                    wm.addView(v, params)
+                    covers.add(v)
+                }
+            }
+        } catch (_: Exception) {
+            clearCovers()
         }
     }
 
-    private fun isServiceEnabled(): Boolean {
-        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            ?: return false
-        val me = ComponentName(this, ScrollBlockerService::class.java).flattenToString()
-        return enabled.split(':').any { it.equals(me, ignoreCase = true) }
+    private fun clearCovers() {
+        clearReelCovers()
     }
-}
+
+    private fun clearReelCovers() {
+        if (covers.isEmpty()) return
+        try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            covers.forEach { runCatching { wm.removeView(it) } }
+        } finally {
+            covers.clear()
+        }
+    }
+
+    // ---- Actions ---------------------------------------------------------------------
+
+    private fun count() {
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putInt(KEY_COUNT, prefs.getInt(KEY_COUNT, 0) + 1).apply()
+    }
+
+    private fun tapHome(root: AccessibilityNodeInfo, pkg: String) {
+        if (System.currentTimeMillis() - lastActionAt < COOLDOWN_MS) return
+        val home = findBottomTab(root, "Home", if (pkg == INSTAGRAM) "$INSTAGRAM:id/feed_tab" else null) ?: return
+        lastActionAt = System.currentTimeMillis()
+        if (clickNode(home)) count()
+    }
+
+    /** Opens Instagram Messages: bottom tab first, then the inbox icon at the top. */
+    private fun goToMessages(root: AccessibilityNodeInfo) {
+        if (System.currentTimeMillis() - lastActionAt < REDIRECT_COOLDOWN_MS) return
+        val h = resources.displayMetrics.heightPixels
+        val target =
+            findBottomTab(root, "Messages", "$INSTAGRAM:id/direct_tab")
+                ?: root.findAccessibilityNodeInfosByViewId("$INSTAGRAM:id/action_bar_inbox_button").firstOrNull()
+                ?: root.findAccessibilityNodeInfosByText("Message").firstOrNull { n ->
+                    val r = Rect()
+                    n.getBoundsInScreen(r)
+                    r.centerY() < h * 0.25
+                }
+                ?: return
+        lastActionAt = System.currentTimeMillis()
+        if (clickNode(target)) count()
+    }
+
+    private fun goBack() {
+        if (System.currentTimeMillis() - lastActionAt < COOLDOWN_MS) return
+        lastActionAt = System.currentTimeMillis()
+        if (performGlobalAction(GLOBAL_ACTION_BACK)) count()
+    }
+
+    private fun leaveSpotlight(root: AccessibilityNodeInfo) {
+        if (System.currentTimeMillis() - lastActionAt < COOLDOWN_MS) return
+        lastActionAt = System.currentTimeMillis()
+        val chat = findBottomTab(root, "Chat", null)
+        if (chat != null && clickNode(chat)) count()
+        else if (performGlobalAction(GLOBAL_ACTION_BACK)) count()
+    }
+
+    private fun findBottomTab(root: AccessibilityNodeInfo, label: String, viewId: String?): AccessibilityNodeInfo? {
+        if (viewId != null) {
+            root.findAccessibilityNodeInfosByViewId(viewId).firstOrNull()?.let { return it }
+        }
+        val h = resources.displayMetrics.heightPixels
+        return root.findAccessibilityNodeInfosByText(label).firstOrNull { n ->
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            r.centerY() > h * 0.75
+        }
+    }
+
+    private fun clickNode(start: AccessibilityNodeInfo): Boolean {
+        var n: AccessibilityNodeInfo? = start
+        var hops = 0
+        while (n != null && hops < 6) {
+            if (n.isClickable) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            n = n.parent
+            hops++
+        }
+        return false
+    }
+
+    companion object {
+        const val PREFS = "scroll_blocker"
+        const val KEY_COUNT = "blocked_count"
+        const val KEY_ENABLED = "blocking_enabled"
+        const val KEY_BLOCK_HOME = "block_instagram_home"
+
+        private const val INSTAGRAM = "com.instagram.android"
+        private
