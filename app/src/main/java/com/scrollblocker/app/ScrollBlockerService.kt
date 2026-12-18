@@ -31,7 +31,7 @@ class ScrollBlockerService : AccessibilityService() {
         get() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == KEY_ENABLED || key == KEY_LIMIT_ENABLED) applyState()
+        if (key == KEY_ENABLED || key == KEY_LIMIT_ENABLED || key == KEY_LOCK_UNTIL) applyState()
     }
 
     // ---- Screen-on time tracking -----------------------------------------------------
@@ -86,40 +86,54 @@ class ScrollBlockerService : AccessibilityService() {
         handler.removeCallbacks(ticker)
     }
 
-    /** True while the 24h lock is running. When it ends, usage starts again from zero. */
+    /** True while a lock is running. When a limit-lock ends, usage starts again from zero. */
     private fun isLocked(): Boolean {
         val until = prefs.getLong(KEY_LOCK_UNTIL, 0L)
         if (until == 0L) return false
         if (System.currentTimeMillis() < until) return true
-        prefs.edit()
-            .putLong(KEY_LOCK_UNTIL, 0L)
-            .putLong(KEY_USAGE_MS, 0L)
-            .putLong(KEY_SESSION_START, if (screenIsOn()) System.currentTimeMillis() else 0L)
-            .apply()
+        val ed = prefs.edit().putLong(KEY_LOCK_UNTIL, 0L).putBoolean(KEY_LOCK_FROM_LIMIT, false)
+        if (prefs.getBoolean(KEY_LOCK_FROM_LIMIT, false)) {
+            ed.putLong(KEY_USAGE_MS, 0L)
+                .putLong(KEY_SESSION_START, if (screenIsOn()) System.currentTimeMillis() else 0L)
+        }
+        ed.apply()
         return false
     }
 
     private fun checkUsage() {
         if (isLocked()) return
         if (!prefs.getBoolean(KEY_LIMIT_ENABLED, true)) return
-        if (usageTodayMs(prefs) >= LIMIT_MS) {
-            prefs.edit().putLong(KEY_LOCK_UNTIL, System.currentTimeMillis() + LOCK_MS).apply()
+        if (usageTodayMs(prefs) >= limitMs(prefs)) {
+            prefs.edit()
+                .putLong(KEY_LOCK_UNTIL, System.currentTimeMillis() + LOCK_MS)
+                .putBoolean(KEY_LOCK_FROM_LIMIT, true)
+                .apply()
             Toast.makeText(
                 this,
-                "4 hours of phone use reached. Entertainment apps are locked for 24 hours.",
+                "Screen-time limit reached. Everything except your allowed apps is blocked for 24 hours.",
                 Toast.LENGTH_LONG
             ).show()
         }
     }
 
-    private fun enforceLock() {
+    private fun enforceLock(pkg: String) {
         val now = System.currentTimeMillis()
         if (now - lastLockActionAt < LOCK_ACTION_COOLDOWN_MS) return
         lastLockActionAt = now
+        prefs.edit().putString(KEY_LAST_BLOCKED, pkg).apply()
         val until = prefs.getLong(KEY_LOCK_UNTIL, 0L)
         val time = SimpleDateFormat("EEE h:mm a", Locale.getDefault()).format(Date(until))
-        Toast.makeText(this, "Entertainment apps are locked until $time", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Blocked until $time", Toast.LENGTH_LONG).show()
         performGlobalAction(GLOBAL_ACTION_HOME)
+    }
+
+    /** Allowed during a lock: your list, plus the system parts the phone needs to keep working. */
+    private fun isAllowedApp(pkg: String): Boolean {
+        if (pkg == packageName) return true
+        if (pkg in ALLOWED_EXACT) return true
+        if (pkg.startsWith("com.android.providers")) return true
+        if (pkg.endsWith(".home")) return true
+        return ALLOWED_KEYWORDS.any { pkg.contains(it) }
     }
 
     // ---- Service lifecycle -----------------------------------------------------------
@@ -160,7 +174,6 @@ class ScrollBlockerService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** Stops listening to screen events only when nothing needs them. */
     private fun applyState() {
         val active = prefs.getBoolean(KEY_ENABLED, true) ||
             prefs.getBoolean(KEY_LIMIT_ENABLED, true) ||
@@ -176,9 +189,10 @@ class ScrollBlockerService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
 
-        // 24h entertainment lock: always enforced, even if the main switch is OFF
-        if (pkg in ENTERTAINMENT_APPS && isLocked()) {
-            enforceLock()
+        // Lock: every app that is not on the allowed list is sent to the home screen.
+        // Works even when the main switch is OFF.
+        if (isLocked() && !isAllowedApp(pkg)) {
+            enforceLock(pkg)
             return
         }
 
@@ -348,41 +362,62 @@ class ScrollBlockerService : AccessibilityService() {
         const val KEY_ENABLED = "blocking_enabled"
         const val KEY_BLOCK_HOME = "block_instagram_home"
         const val KEY_LIMIT_ENABLED = "daily_limit_enabled"
+        const val KEY_LIMIT_MIN = "daily_limit_minutes"
         const val KEY_USAGE_MS = "usage_today_ms"
         const val KEY_USAGE_DAY = "usage_day"
         const val KEY_SESSION_START = "usage_session_start"
         const val KEY_LOCK_UNTIL = "entertainment_lock_until"
+        const val KEY_LOCK_FROM_LIMIT = "lock_from_limit"
+        const val KEY_LAST_BLOCKED = "last_blocked_app"
 
-        const val LIMIT_MS = 4L * 60 * 60 * 1000      // 4 hours of screen-on time
-        const val LOCK_MS = 24L * 60 * 60 * 1000      // locked for 24 hours
+        const val LOCK_MS = 24L * 60 * 60 * 1000      // limit-lock lasts 24 hours
 
         private const val INSTAGRAM = "com.instagram.android"
         private const val YOUTUBE = "com.google.android.youtube"
         private const val SNAPCHAT = "com.snapchat.android"
 
-        /** Apps locked for 24h after the limit. Add or remove package names as you like. */
-        private val ENTERTAINMENT_APPS = setOf(
+        /** Your allowed apps (exact package names) plus system parts the phone needs. */
+        private val ALLOWED_EXACT = setOf(
+            // your apps
             "com.instagram.android",
-            "com.google.android.youtube",
-            "com.google.android.apps.youtube.music",
-            "com.snapchat.android",
-            "com.facebook.katana",
-            "com.facebook.lite",
-            "com.zhiliaoapp.musically",
-            "com.ss.android.ugc.trill",
-            "com.twitter.android",
-            "com.reddit.frontpage",
-            "com.pinterest",
-            "tv.twitch.android.app",
-            "com.netflix.mediaclient",
-            "com.amazon.avod.thirdpartyclient",
-            "in.startv.hotstar",
-            "com.jio.media.ondemand",
-            "com.sonyliv",
-            "com.graymatrix.did",
-            "com.mxtech.videoplayer.ad",
-            "in.mohalla.sharechat",
-            "in.mohalla.video",
+            "com.whatsapp",
+            "com.whatsapp.w4b",
+            "com.openai.chatgpt",
+            "in.org.npci.upiapp",              // BHIM
+            "com.rapido.passenger",            // Rapido
+            "com.whereismytrain.android",      // Where is my train
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "com.google.android.gm",           // Gmail
+            "com.google.android.apps.meetings", // Google Meet
+            "com.canva.editor",
+            "com.google.android.apps.maps",
+            "com.google.android.apps.adm",     // Find Hub
+            "com.google.android.keep",         // Notes
+            // system plumbing
+            "android",
+            "com.android.systemui",
+            "com.google.android.gms",
+            "com.google.android.gsf",
+            "com.android.phone",
+            "com.android.bluetooth",
+            "com.android.nfc",
+            "com.google.android.webview",
+            "com.android.webview",
+        )
+
+        /**
+         * Phone, Messages, Contacts, Camera, Gallery/Photos, Settings, Calculator, Clock, Calendar,
+         * Notes have different package names on every brand, so they are matched by keyword.
+         * The rest are home screen, keyboard, permission pop-ups, file pickers and call screens.
+         */
+        private val ALLOWED_KEYWORDS = listOf(
+            "dialer", "incallui", "telecom", "contacts", "mms", "messaging",
+            "camera", "gallery", "photos", "settings", "calculator", "clock",
+            "calendar", "note",
+            "launcher", "quickstep", "inputmethod", "keyboard", "systemui",
+            "permissioncontroller", "packageinstaller", "documentsui", "intentresolver",
+            "lbe.security", "securitycenter",
         )
 
         private const val EVENT_TYPES = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
@@ -413,7 +448,8 @@ class ScrollBlockerService : AccessibilityService() {
 
         private fun today(): String = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
 
-        /** New day -> usage counter back to zero. */
+        fun limitMs(p: SharedPreferences): Long = p.getInt(KEY_LIMIT_MIN, 240) * 60_000L
+
         fun rollDay(p: SharedPreferences) {
             val t = today()
             if (p.getString(KEY_USAGE_DAY, "") != t) {
