@@ -3,29 +3,21 @@ package com.scrollblocker.app
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.SharedPreferences
-import android.graphics.Color
-import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.view.Gravity
-import android.view.View
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.TextView
 
 class ScrollBlockerService : AccessibilityService() {
 
     private var lastActionAt = 0L
     private var lastScanAt = 0L
-    private val covers = mutableListOf<View>()
-    private var homeCover: View? = null
 
     private val prefs: SharedPreferences
         get() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    // Reacts the moment a switch in the app is flipped
+    // Reacts the moment the ON/OFF switch in the app is flipped
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == KEY_ENABLED || key == KEY_BLOCK_HOME) applyState()
+        if (key == KEY_ENABLED) applyState()
     }
 
     override fun onServiceConnected() {
@@ -36,15 +28,12 @@ class ScrollBlockerService : AccessibilityService() {
 
     override fun onDestroy() {
         prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
-        clearCovers()
         super.onDestroy()
     }
 
-    /** OFF = remove every box now and stop listening to screen events completely. */
+    /** OFF = stop listening to screen events completely. */
     private fun applyState() {
         val on = prefs.getBoolean(KEY_ENABLED, true)
-        if (!on) clearCovers()
-        else if (!prefs.getBoolean(KEY_BLOCK_HOME, true)) clearHomeCover()
         serviceInfo?.let { info ->
             info.eventTypes = if (on) EVENT_TYPES else 0
             serviceInfo = info
@@ -54,13 +43,9 @@ class ScrollBlockerService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
 
-        if (!prefs.getBoolean(KEY_ENABLED, true)) {
-            clearCovers()
-            return
-        }
-        val blockHome = prefs.getBoolean(KEY_BLOCK_HOME, true)
+        if (!prefs.getBoolean(KEY_ENABLED, true)) return
+        val blockHomeSearch = prefs.getBoolean(KEY_BLOCK_HOME, true)
 
-        if (pkg != INSTAGRAM) clearCovers()
         if (pkg != INSTAGRAM && pkg != YOUTUBE && pkg != SNAPCHAT) return
 
         if (pkg == SNAPCHAT && event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
@@ -81,20 +66,16 @@ class ScrollBlockerService : AccessibilityService() {
         when (pkg) {
             INSTAGRAM -> {
                 if (selectedBottomTab(root, "reels")) {
-                    clearCovers()
-                    leaveReelsTab(root, blockHome)
+                    // Reels tab -> Messages
+                    goToMessages(root)
                 } else if (anyBigVisible(root, INSTAGRAM_REELS_IDS)) {
-                    clearCovers()
+                    // A reel opened from anywhere -> go back (landing on a blocked tab then goes to Messages)
                     goBack()
-                } else if (blockHome && selectedBottomTab(root, "home")) {
-                    clearReelCovers()
-                    val r = homeFeedRect(root)
-                    if (r != null) updateHomeCover(r) else clearHomeCover()
-                } else {
-                    clearHomeCover()
-                    val rects = mutableListOf<Rect>()
-                    collectInlineReels(root, rects)
-                    updateCovers(rects)
+                } else if (blockHomeSearch &&
+                    (selectedBottomTab(root, "home") || selectedBottomTab(root, "search"))
+                ) {
+                    // Home or Search/Explore tab -> Messages
+                    goToMessages(root)
                 }
             }
             YOUTUBE -> {
@@ -108,14 +89,7 @@ class ScrollBlockerService : AccessibilityService() {
         }
     }
 
-    override fun onInterrupt() {
-        clearCovers()
-    }
-
-    override fun onUnbind(intent: android.content.Intent?): Boolean {
-        clearCovers()
-        return super.onUnbind(intent)
-    }
+    override fun onInterrupt() {}
 
     // ---- Detection -------------------------------------------------------------------
 
@@ -141,7 +115,7 @@ class ScrollBlockerService : AccessibilityService() {
             val label = (node.contentDescription ?: node.text)?.toString()?.trim()?.lowercase()
             val match = label != null &&
                 (label == name || label.startsWith("$name,") || label.startsWith("$name tab") ||
-                    (loose && label.contains(name)))
+                    label.startsWith("$name ") || (loose && label.contains(name)))
             if (match) {
                 val r = Rect()
                 node.getBoundsInScreen(r)
@@ -165,138 +139,6 @@ class ScrollBlockerService : AccessibilityService() {
         return false
     }
 
-    private fun collectInlineReels(node: AccessibilityNodeInfo?, out: MutableList<Rect>, depth: Int = 0) {
-        if (node == null || depth > MAX_DEPTH + 10) return
-
-        val desc = node.contentDescription?.toString()?.trim()?.lowercase()
-        if (desc != null && desc.startsWith("reel by")) {
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            val dm = resources.displayMetrics
-            if (r.height() > dm.heightPixels * 0.25) {
-                val pad = (COVER_PAD_DP * dm.density).toInt()
-                r.inset(0, -pad)
-                if (r.intersect(0, 0, dm.widthPixels, dm.heightPixels) && r.height() > 0) out.add(r)
-                return
-            }
-        }
-        for (i in 0 until node.childCount) collectInlineReels(node.getChild(i), out, depth + 1)
-    }
-
-    // ---- Covers ----------------------------------------------------------------------
-
-    private fun updateCovers(rects: List<Rect>) {
-        try {
-            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-
-            while (covers.size > rects.size) wm.removeView(covers.removeAt(covers.size - 1))
-
-            rects.forEachIndexed { i, r ->
-                val params = WindowManager.LayoutParams(
-                    r.width(), r.height(),
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                    PixelFormat.OPAQUE
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.START
-                    x = r.left
-                    y = r.top
-                }
-                if (i < covers.size) {
-                    wm.updateViewLayout(covers[i], params)
-                } else {
-                    val v = TextView(this).apply {
-                        setBackgroundColor(Color.parseColor("#121212"))
-                        setTextColor(Color.parseColor("#555555"))
-                        text = "Reel hidden"
-                        textSize = 14f
-                        gravity = Gravity.CENTER
-                    }
-                    wm.addView(v, params)
-                    covers.add(v)
-                }
-            }
-        } catch (_: Exception) {
-            clearCovers()
-        }
-    }
-
-    private fun clearCovers() {
-        clearReelCovers()
-        clearHomeCover()
-    }
-
-    /** Area of the Instagram Home screen between the top bar (logo / DMs) and the bottom tab bar. */
-    private fun homeFeedRect(root: AccessibilityNodeInfo): Rect? {
-        val dm = resources.displayMetrics
-        val tab = root.findAccessibilityNodeInfosByViewId("$INSTAGRAM:id/feed_tab").firstOrNull()
-        val bottom = if (tab != null) {
-            val tr = Rect()
-            tab.getBoundsInScreen(tr)
-            tr.top
-        } else {
-            (dm.heightPixels * 0.92f).toInt()
-        }
-        val sbId = resources.getIdentifier("status_bar_height", "dimen", "android")
-        val statusBar = if (sbId > 0) resources.getDimensionPixelSize(sbId) else (24 * dm.density).toInt()
-        val top = statusBar + (HOME_TOP_BAR_DP * dm.density).toInt()
-        return if (bottom - top > dm.heightPixels * 0.3f) Rect(0, top, dm.widthPixels, bottom) else null
-    }
-
-    private fun updateHomeCover(r: Rect) {
-        try {
-            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val params = WindowManager.LayoutParams(
-                r.width(), r.height(),
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                // Touchable on purpose: swallows scrolls/taps so the hidden feed can't be used
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.OPAQUE
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = r.left
-                y = r.top
-            }
-            val existing = homeCover
-            if (existing != null) {
-                wm.updateViewLayout(existing, params)
-            } else {
-                val v = TextView(this).apply {
-                    setBackgroundColor(Color.parseColor("#121212"))
-                    setTextColor(Color.parseColor("#777777"))
-                    text = "Home feed blocked\nUse Search, Messages or Profile"
-                    textSize = 16f
-                    gravity = Gravity.CENTER
-                }
-                wm.addView(v, params)
-                homeCover = v
-            }
-        } catch (_: Exception) {
-            clearHomeCover()
-        }
-    }
-
-    private fun clearHomeCover() {
-        val v = homeCover ?: return
-        homeCover = null
-        runCatching { (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v) }
-    }
-
-    private fun clearReelCovers() {
-        if (covers.isEmpty()) return
-        try {
-            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            covers.forEach { runCatching { wm.removeView(it) } }
-        } finally {
-            covers.clear()
-        }
-    }
-
     // ---- Actions ---------------------------------------------------------------------
 
     private fun count() {
@@ -311,14 +153,21 @@ class ScrollBlockerService : AccessibilityService() {
         if (clickNode(home)) count()
     }
 
-    /** Reels tab -> Search tab when Home is blocked too, otherwise Home. */
-    private fun leaveReelsTab(root: AccessibilityNodeInfo, blockHome: Boolean) {
-        if (System.currentTimeMillis() - lastActionAt < COOLDOWN_MS) return
-        val tab = (if (blockHome) findBottomTab(root, "Search", "$INSTAGRAM:id/search_tab") else null)
-            ?: findBottomTab(root, "Home", "$INSTAGRAM:id/feed_tab")
-            ?: return
+    /** Opens Instagram Messages: bottom tab first, then the inbox icon at the top. */
+    private fun goToMessages(root: AccessibilityNodeInfo) {
+        if (System.currentTimeMillis() - lastActionAt < REDIRECT_COOLDOWN_MS) return
+        val h = resources.displayMetrics.heightPixels
+        val target =
+            findBottomTab(root, "Messages", "$INSTAGRAM:id/direct_tab")
+                ?: root.findAccessibilityNodeInfosByViewId("$INSTAGRAM:id/action_bar_inbox_button").firstOrNull()
+                ?: root.findAccessibilityNodeInfosByText("Message").firstOrNull { n ->
+                    val r = Rect()
+                    n.getBoundsInScreen(r)
+                    r.centerY() < h * 0.25
+                }
+                ?: return
         lastActionAt = System.currentTimeMillis()
-        if (clickNode(tab)) count()
+        if (clickNode(target)) count()
     }
 
     private fun goBack() {
@@ -374,9 +223,8 @@ class ScrollBlockerService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_CLICKED
 
         private const val COOLDOWN_MS = 1200L
+        private const val REDIRECT_COOLDOWN_MS = 500L
         private const val SCAN_INTERVAL_MS = 30L
-        private const val COVER_PAD_DP = 48
-        private const val HOME_TOP_BAR_DP = 56
         private const val MAX_DEPTH = 25
 
         private val INSTAGRAM_REELS_IDS = listOf(
