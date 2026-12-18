@@ -510,4 +510,64 @@ class MainActivity : Activity() {
         super.onResume()
         pendingLimitMin = prefs.getInt(ScrollBlockerService.KEY_LIMIT_MIN, 240)
         updateLimitText()
+        ui.post(refresher)
+    }
+
+    override fun onPause() {
+        ui.removeCallbacks(refresher)
+        super.onPause()
+    }
+
+    private fun refresh() {
+        val serviceOn = isServiceEnabled()
+        val master = prefs.getBoolean(ScrollBlockerService.KEY_ENABLED, true)
+        val limitOn = prefs.getBoolean(ScrollBlockerService.KEY_LIMIT_ENABLED, true)
+        val limitMs = ScrollBlockerService.limitMs(prefs)
+        val used = ScrollBlockerService.usageTodayMs(prefs)
+        val lockUntil = ScrollBlockerService.lockUntilMs(prefs)
+        val now = System.currentTimeMillis()
+
+        // ring
+        val fraction = if (limitMs > 0) used.toFloat() / limitMs.toFloat() else 0f
+        if (lockUntil > 0L) {
+            ring.update("LOCKED", "Apps are blocked", 1f)
+        } else if (serviceOn && master) {
+            ring.update("ON", "Tap to Stop", fraction)
+        } else {
+            ring.update("OFF", "Tap to Start", fraction)
+        }
+
+        // stats
+        if (lockUntil > 0L) {
+            blockingInLabel.text = "Unlocks in"
+            blockingInValue.text = fmtMs(lockUntil - now)
+        } else {
+            blockingInLabel.text = "Blocking in"
+            blockingInValue.text = if (limitOn) fmtMs(maxOf(0L, limitMs - used)) else "Off"
+        }
+        useValue.text = fmtMs(used)
+
+        // switches (set without firing the listeners)
+        binding = true
+        autoSwitch.isChecked = limitOn
+        autoSwitch.isEnabled = lockUntil == 0L
+        igSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_BLOCK_HOME, true)
+        binding = false
+
+        // timer tab
+        timerStatus.text = if (lockUntil > 0L) "Blocked until ${timeText(lockUntil)}" else ""
+        startTimerBtn.alpha = if (lockUntil > 0L) 0.4f else 1f
+
+        // helps you find the package name of an allowed app that got blocked by mistake
+        val last = prefs.getString(ScrollBlockerService.KEY_LAST_BLOCKED, null)
+        lastBlocked.text = if (last != null) "Last blocked app: $last" else ""
+    }
+
+    private fun isServiceEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            ?: return false
+        val me = ComponentName(this, ScrollBlockerService::class.java).flattenToString()
+        return enabled.split(':').any { it.equals(me, ignoreCase = true) }
+    }
+}
    
