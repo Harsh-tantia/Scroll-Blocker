@@ -1,47 +1,186 @@
 package com.scrollblocker.app
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Rect
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class ScrollBlockerService : AccessibilityService() {
 
     private var lastActionAt = 0L
     private var lastScanAt = 0L
+    private var lastLockActionAt = 0L
+    private var receiverRegistered = false
+
+    private val handler = Handler(Looper.getMainLooper())
 
     private val prefs: SharedPreferences
         get() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    // Reacts the moment the ON/OFF switch in the app is flipped
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == KEY_ENABLED) applyState()
+        if (key == KEY_ENABLED || key == KEY_LIMIT_ENABLED) applyState()
     }
+
+    // ---- Screen-on time tracking -----------------------------------------------------
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_ON -> {
+                    startSession()
+                    startTicker()
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    endSession()
+                    stopTicker()
+                }
+            }
+        }
+    }
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            checkUsage()
+            handler.postDelayed(this, TICK_MS)
+        }
+    }
+
+    private fun screenIsOn(): Boolean =
+        (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+
+    private fun startSession() {
+        rollDay(prefs)
+        if (prefs.getLong(KEY_SESSION_START, 0L) == 0L) {
+            prefs.edit().putLong(KEY_SESSION_START, System.currentTimeMillis()).apply()
+        }
+    }
+
+    private fun endSession() {
+        rollDay(prefs)
+        val start = prefs.getLong(KEY_SESSION_START, 0L)
+        if (start > 0L) {
+            val total = prefs.getLong(KEY_USAGE_MS, 0L) + (System.currentTimeMillis() - start)
+            prefs.edit().putLong(KEY_USAGE_MS, total).putLong(KEY_SESSION_START, 0L).apply()
+        }
+    }
+
+    private fun startTicker() {
+        handler.removeCallbacks(ticker)
+        handler.post(ticker)
+    }
+
+    private fun stopTicker() {
+        handler.removeCallbacks(ticker)
+    }
+
+    /** True while the 24h lock is running. When it ends, usage starts again from zero. */
+    private fun isLocked(): Boolean {
+        val until = prefs.getLong(KEY_LOCK_UNTIL, 0L)
+        if (until == 0L) return false
+        if (System.currentTimeMillis() < until) return true
+        prefs.edit()
+            .putLong(KEY_LOCK_UNTIL, 0L)
+            .putLong(KEY_USAGE_MS, 0L)
+            .putLong(KEY_SESSION_START, if (screenIsOn()) System.currentTimeMillis() else 0L)
+            .apply()
+        return false
+    }
+
+    private fun checkUsage() {
+        if (isLocked()) return
+        if (!prefs.getBoolean(KEY_LIMIT_ENABLED, true)) return
+        if (usageTodayMs(prefs) >= LIMIT_MS) {
+            prefs.edit().putLong(KEY_LOCK_UNTIL, System.currentTimeMillis() + LOCK_MS).apply()
+            Toast.makeText(
+                this,
+                "4 hours of phone use reached. Entertainment apps are locked for 24 hours.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun enforceLock() {
+        val now = System.currentTimeMillis()
+        if (now - lastLockActionAt < LOCK_ACTION_COOLDOWN_MS) return
+        lastLockActionAt = now
+        val until = prefs.getLong(KEY_LOCK_UNTIL, 0L)
+        val time = SimpleDateFormat("EEE h:mm a", Locale.getDefault()).format(Date(until))
+        Toast.makeText(this, "Entertainment apps are locked until $time", Toast.LENGTH_LONG).show()
+        performGlobalAction(GLOBAL_ACTION_HOME)
+    }
+
+    // ---- Service lifecycle -----------------------------------------------------------
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         prefs.registerOnSharedPreferenceChangeListener(prefListener)
+
+        // A session left over from before a restart/reboot can't be trusted: start clean.
+        prefs.edit().putLong(KEY_SESSION_START, 0L).apply()
+
+        if (!receiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenReceiver, filter)
+            }
+            receiverRegistered = true
+        }
+        if (screenIsOn()) {
+            startSession()
+            startTicker()
+        }
         applyState()
     }
 
     override fun onDestroy() {
         prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+        stopTicker()
+        if (receiverRegistered) {
+            runCatching { unregisterReceiver(screenReceiver) }
+            receiverRegistered = false
+        }
         super.onDestroy()
     }
 
-    /** OFF = stop listening to screen events completely. */
+    /** Stops listening to screen events only when nothing needs them. */
     private fun applyState() {
-        val on = prefs.getBoolean(KEY_ENABLED, true)
+        val active = prefs.getBoolean(KEY_ENABLED, true) ||
+            prefs.getBoolean(KEY_LIMIT_ENABLED, true) ||
+            prefs.getLong(KEY_LOCK_UNTIL, 0L) > System.currentTimeMillis()
         serviceInfo?.let { info ->
-            info.eventTypes = if (on) EVENT_TYPES else 0
+            info.eventTypes = if (active) EVENT_TYPES else 0
             serviceInfo = info
         }
     }
 
+    // ---- Events ----------------------------------------------------------------------
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
+
+        // 24h entertainment lock: always enforced, even if the main switch is OFF
+        if (pkg in ENTERTAINMENT_APPS && isLocked()) {
+            enforceLock()
+            return
+        }
 
         if (!prefs.getBoolean(KEY_ENABLED, true)) return
         val blockHomeSearch = prefs.getBoolean(KEY_BLOCK_HOME, true)
@@ -66,15 +205,12 @@ class ScrollBlockerService : AccessibilityService() {
         when (pkg) {
             INSTAGRAM -> {
                 if (selectedBottomTab(root, "reels")) {
-                    // Reels tab -> Messages
                     goToMessages(root)
                 } else if (anyBigVisible(root, INSTAGRAM_REELS_IDS)) {
-                    // A reel opened from anywhere -> go back (landing on a blocked tab then goes to Messages)
                     goBack()
                 } else if (blockHomeSearch &&
                     (selectedBottomTab(root, "home") || selectedBottomTab(root, "search"))
                 ) {
-                    // Home or Search/Explore tab -> Messages
                     goToMessages(root)
                 }
             }
@@ -153,7 +289,6 @@ class ScrollBlockerService : AccessibilityService() {
         if (clickNode(home)) count()
     }
 
-    /** Opens Instagram Messages: bottom tab first, then the inbox icon at the top. */
     private fun goToMessages(root: AccessibilityNodeInfo) {
         if (System.currentTimeMillis() - lastActionAt < REDIRECT_COOLDOWN_MS) return
         val h = resources.displayMetrics.heightPixels
@@ -212,10 +347,43 @@ class ScrollBlockerService : AccessibilityService() {
         const val KEY_COUNT = "blocked_count"
         const val KEY_ENABLED = "blocking_enabled"
         const val KEY_BLOCK_HOME = "block_instagram_home"
+        const val KEY_LIMIT_ENABLED = "daily_limit_enabled"
+        const val KEY_USAGE_MS = "usage_today_ms"
+        const val KEY_USAGE_DAY = "usage_day"
+        const val KEY_SESSION_START = "usage_session_start"
+        const val KEY_LOCK_UNTIL = "entertainment_lock_until"
+
+        const val LIMIT_MS = 4L * 60 * 60 * 1000      // 4 hours of screen-on time
+        const val LOCK_MS = 24L * 60 * 60 * 1000      // locked for 24 hours
 
         private const val INSTAGRAM = "com.instagram.android"
         private const val YOUTUBE = "com.google.android.youtube"
         private const val SNAPCHAT = "com.snapchat.android"
+
+        /** Apps locked for 24h after the limit. Add or remove package names as you like. */
+        private val ENTERTAINMENT_APPS = setOf(
+            "com.instagram.android",
+            "com.google.android.youtube",
+            "com.google.android.apps.youtube.music",
+            "com.snapchat.android",
+            "com.facebook.katana",
+            "com.facebook.lite",
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "com.twitter.android",
+            "com.reddit.frontpage",
+            "com.pinterest",
+            "tv.twitch.android.app",
+            "com.netflix.mediaclient",
+            "com.amazon.avod.thirdpartyclient",
+            "in.startv.hotstar",
+            "com.jio.media.ondemand",
+            "com.sonyliv",
+            "com.graymatrix.did",
+            "com.mxtech.videoplayer.ad",
+            "in.mohalla.sharechat",
+            "in.mohalla.video",
+        )
 
         private const val EVENT_TYPES = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
@@ -224,7 +392,9 @@ class ScrollBlockerService : AccessibilityService() {
 
         private const val COOLDOWN_MS = 1200L
         private const val REDIRECT_COOLDOWN_MS = 500L
+        private const val LOCK_ACTION_COOLDOWN_MS = 800L
         private const val SCAN_INTERVAL_MS = 30L
+        private const val TICK_MS = 30_000L
         private const val MAX_DEPTH = 25
 
         private val INSTAGRAM_REELS_IDS = listOf(
@@ -238,5 +408,33 @@ class ScrollBlockerService : AccessibilityService() {
             "com.google.android.youtube:id/reel_player_page_container",
             "com.google.android.youtube:id/reel_watch_fragment_root",
         )
+
+        // ---- Helpers shared with the app screen ----
+
+        private fun today(): String = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+
+        /** New day -> usage counter back to zero. */
+        fun rollDay(p: SharedPreferences) {
+            val t = today()
+            if (p.getString(KEY_USAGE_DAY, "") != t) {
+                val ed = p.edit().putString(KEY_USAGE_DAY, t).putLong(KEY_USAGE_MS, 0L)
+                if (p.getLong(KEY_SESSION_START, 0L) > 0L) {
+                    ed.putLong(KEY_SESSION_START, System.currentTimeMillis())
+                }
+                ed.apply()
+            }
+        }
+
+        fun usageTodayMs(p: SharedPreferences): Long {
+            rollDay(p)
+            val start = p.getLong(KEY_SESSION_START, 0L)
+            return p.getLong(KEY_USAGE_MS, 0L) + if (start > 0L) System.currentTimeMillis() - start else 0L
+        }
+
+        /** Time the lock ends, or 0 if not locked. */
+        fun lockUntilMs(p: SharedPreferences): Long {
+            val until = p.getLong(KEY_LOCK_UNTIL, 0L)
+            return if (until > System.currentTimeMillis()) until else 0L
+        }
     }
 }
