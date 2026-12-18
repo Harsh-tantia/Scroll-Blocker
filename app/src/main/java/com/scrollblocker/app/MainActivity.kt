@@ -12,6 +12,9 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : Activity() {
 
@@ -19,6 +22,7 @@ class MainActivity : Activity() {
     private lateinit var count: TextView
     private lateinit var masterSwitch: Switch
     private lateinit var homeSwitch: Switch
+    private lateinit var limitSwitch: Switch
 
     private val prefs by lazy { getSharedPreferences(ScrollBlockerService.PREFS, Context.MODE_PRIVATE) }
 
@@ -54,11 +58,21 @@ class MainActivity : Activity() {
                 prefs.edit().putBoolean(ScrollBlockerService.KEY_BLOCK_HOME, on).apply()
             }
         }
+        limitSwitch = Switch(this).apply {
+            text = "4-hour daily limit (then 24h entertainment lock)"
+            textSize = 16f
+            setPadding(0, pad / 3, 0, pad / 3)
+            isChecked = prefs.getBoolean(ScrollBlockerService.KEY_LIMIT_ENABLED, true)
+            setOnCheckedChangeListener { _, on ->
+                prefs.edit().putBoolean(ScrollBlockerService.KEY_LIMIT_ENABLED, on).apply()
+            }
+        }
 
         val info = TextView(this).apply {
             text = "Blocks Instagram Reels and YouTube Shorts. With the second switch on, Instagram " +
-                "Home and Search also send you straight to Messages. " +
-                "Turn the top switch OFF to pause everything, no need to go to Accessibility settings."
+                "Home and Search send you straight to Messages. After 4 hours of screen time in a day, " +
+                "entertainment apps are locked for 24 hours (the lock can't be paused with the top switch). " +
+                "Turn the top switch OFF to pause the Reels/Home blocking, no need to go to Accessibility settings."
             textSize = 15f
             setPadding(0, pad / 2, 0, pad)
         }
@@ -76,6 +90,7 @@ class MainActivity : Activity() {
             addView(count)
             addView(masterSwitch)
             addView(homeSwitch)
+            addView(limitSwitch)
             addView(info)
             addView(button)
         })
@@ -85,9 +100,27 @@ class MainActivity : Activity() {
         super.onResume()
         masterSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_ENABLED, true)
         homeSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_BLOCK_HOME, true)
+        limitSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_LIMIT_ENABLED, true)
         updateStatus()
-        val n = prefs.getInt(ScrollBlockerService.KEY_COUNT, 0)
-        count.text = "Blocked so far: $n"
+
+        val blocked = prefs.getInt(ScrollBlockerService.KEY_COUNT, 0)
+        val used = ScrollBlockerService.usageTodayMs(prefs)
+        val lockUntil = ScrollBlockerService.lockUntilMs(prefs)
+
+        var text = "Blocked so far: $blocked\nPhone use today: ${formatDuration(used)} / 4h 0m"
+        if (lockUntil > 0L) {
+            val time = SimpleDateFormat("EEE h:mm a", Locale.getDefault()).format(Date(lockUntil))
+            text += "\nEntertainment apps LOCKED until $time"
+        }
+        count.text = text
+
+        // Can't switch the limit off while the lock is running
+        limitSwitch.isEnabled = lockUntil == 0L
+    }
+
+    private fun formatDuration(ms: Long): String {
+        val totalMin = ms / 60000
+        return "${totalMin / 60}h ${totalMin % 60}m"
     }
 
     private fun updateStatus() {
