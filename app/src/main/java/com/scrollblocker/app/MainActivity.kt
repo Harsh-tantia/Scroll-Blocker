@@ -6,11 +6,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -19,7 +14,6 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -29,198 +23,6 @@ import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
-private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
-
-// Only black, grey and white
-private val BG = 0xFF000000.toInt()
-private val CARD = 0xFF161616.toInt()
-private val CARD2 = 0xFF1F1F1F.toInt()
-private val WHITE = 0xFFFFFFFF.toInt()
-private val LIGHT = 0xFFBDBDBD.toInt()
-private val GREY = 0xFF9A9A9A.toInt()
-private val DARK = 0xFF2A2A2A.toInt()
-private val BTN = 0xFF3A3A3A.toInt()
-
-enum class IconKind { CLOCK, GRID, HOME, GEAR, CHECK, BOLT, SHIELD, PHONE, CHEVRON }
-
-/** Simple line icons drawn in code, so no image files are needed. */
-class IconView(context: Context, private val kind: IconKind, private var tint: Int = WHITE) : View(context) {
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    fun setTint(c: Int) {
-        tint = c
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        val s = minOf(width, height).toFloat()
-        if (s <= 0f) return
-        canvas.save()
-        canvas.translate((width - s) / 2f, (height - s) / 2f)
-        p.color = tint
-        p.strokeWidth = s * 0.08f
-        p.style = Paint.Style.STROKE
-        when (kind) {
-            IconKind.CLOCK -> {
-                canvas.drawCircle(s * 0.5f, s * 0.5f, s * 0.4f, p)
-                canvas.drawLine(s * 0.5f, s * 0.5f, s * 0.5f, s * 0.26f, p)
-                canvas.drawLine(s * 0.5f, s * 0.5f, s * 0.68f, s * 0.5f, p)
-            }
-            IconKind.GRID -> {
-                p.style = Paint.Style.FILL
-                val a = s * 0.14f
-                val b = s * 0.54f
-                val z = s * 0.32f
-                val r = s * 0.07f
-                canvas.drawRoundRect(RectF(a, a, a + z, a + z), r, r, p)
-                canvas.drawRoundRect(RectF(b, a, b + z, a + z), r, r, p)
-                canvas.drawRoundRect(RectF(a, b, a + z, b + z), r, r, p)
-                canvas.drawRoundRect(RectF(b, b, b + z, b + z), r, r, p)
-            }
-            IconKind.HOME -> {
-                p.style = Paint.Style.FILL
-                val path = Path().apply {
-                    moveTo(s * 0.5f, s * 0.1f)
-                    lineTo(s * 0.92f, s * 0.48f)
-                    lineTo(s * 0.8f, s * 0.48f)
-                    lineTo(s * 0.8f, s * 0.88f)
-                    lineTo(s * 0.6f, s * 0.88f)
-                    lineTo(s * 0.6f, s * 0.62f)
-                    lineTo(s * 0.4f, s * 0.62f)
-                    lineTo(s * 0.4f, s * 0.88f)
-                    lineTo(s * 0.2f, s * 0.88f)
-                    lineTo(s * 0.2f, s * 0.48f)
-                    lineTo(s * 0.08f, s * 0.48f)
-                    close()
-                }
-                canvas.drawPath(path, p)
-            }
-            IconKind.GEAR -> {
-                canvas.drawCircle(s * 0.5f, s * 0.5f, s * 0.26f, p)
-                canvas.drawCircle(s * 0.5f, s * 0.5f, s * 0.09f, p)
-                for (i in 0 until 8) {
-                    val ang = Math.toRadians(i * 45.0)
-                    val c = Math.cos(ang).toFloat()
-                    val sn = Math.sin(ang).toFloat()
-                    canvas.drawLine(
-                        s * 0.5f + c * s * 0.3f, s * 0.5f + sn * s * 0.3f,
-                        s * 0.5f + c * s * 0.44f, s * 0.5f + sn * s * 0.44f, p
-                    )
-                }
-            }
-            IconKind.CHECK -> {
-                p.style = Paint.Style.FILL
-                canvas.drawCircle(s * 0.5f, s * 0.5f, s * 0.42f, p)
-                p.style = Paint.Style.STROKE
-                p.color = BG
-                p.strokeWidth = s * 0.09f
-                val path = Path().apply {
-                    moveTo(s * 0.3f, s * 0.52f)
-                    lineTo(s * 0.45f, s * 0.66f)
-                    lineTo(s * 0.71f, s * 0.36f)
-                }
-                canvas.drawPath(path, p)
-            }
-            IconKind.BOLT -> {
-                p.style = Paint.Style.FILL
-                val path = Path().apply {
-                    moveTo(s * 0.6f, s * 0.06f)
-                    lineTo(s * 0.22f, s * 0.56f)
-                    lineTo(s * 0.46f, s * 0.56f)
-                    lineTo(s * 0.38f, s * 0.94f)
-                    lineTo(s * 0.78f, s * 0.42f)
-                    lineTo(s * 0.54f, s * 0.42f)
-                    close()
-                }
-                canvas.drawPath(path, p)
-            }
-            IconKind.SHIELD -> {
-                p.style = Paint.Style.FILL
-                val path = Path().apply {
-                    moveTo(s * 0.5f, s * 0.08f)
-                    lineTo(s * 0.86f, s * 0.22f)
-                    lineTo(s * 0.86f, s * 0.5f)
-                    cubicTo(s * 0.86f, s * 0.74f, s * 0.68f, s * 0.88f, s * 0.5f, s * 0.95f)
-                    cubicTo(s * 0.32f, s * 0.88f, s * 0.14f, s * 0.74f, s * 0.14f, s * 0.5f)
-                    lineTo(s * 0.14f, s * 0.22f)
-                    close()
-                }
-                canvas.drawPath(path, p)
-                p.style = Paint.Style.STROKE
-                p.color = BG
-                p.strokeWidth = s * 0.08f
-                val tick = Path().apply {
-                    moveTo(s * 0.32f, s * 0.5f)
-                    lineTo(s * 0.45f, s * 0.63f)
-                    lineTo(s * 0.68f, s * 0.36f)
-                }
-                canvas.drawPath(tick, p)
-            }
-            IconKind.PHONE -> {
-                canvas.drawRoundRect(RectF(s * 0.27f, s * 0.07f, s * 0.73f, s * 0.93f), s * 0.09f, s * 0.09f, p)
-                canvas.drawLine(s * 0.44f, s * 0.8f, s * 0.56f, s * 0.8f, p)
-            }
-            IconKind.CHEVRON -> {
-                val path = Path().apply {
-                    moveTo(s * 0.36f, s * 0.2f)
-                    lineTo(s * 0.66f, s * 0.5f)
-                    lineTo(s * 0.36f, s * 0.8f)
-                }
-                canvas.drawPath(path, p)
-            }
-        }
-        canvas.restore()
-    }
-}
-
-/** The big circle on the Home screen. */
-class RingView(context: Context) : View(context) {
-    var fraction = 0f
-    var title = "OFF"
-    var subtitle = "Tap to Start"
-
-    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = DARK }
-    private val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = LIGHT
-        strokeCap = Paint.Cap.ROUND
-    }
-    private val t1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = WHITE
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.DEFAULT_BOLD
-    }
-    private val t2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = GREY
-        textAlign = Paint.Align.CENTER
-    }
-
-    fun update(newTitle: String, newSubtitle: String, newFraction: Float) {
-        title = newTitle
-        subtitle = newSubtitle
-        fraction = newFraction.coerceIn(0f, 1f)
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        val w = width.toFloat()
-        val sw = w * 0.06f
-        track.strokeWidth = sw
-        arc.strokeWidth = sw
-        val r = RectF(sw, sw, w - sw, w - sw)
-        canvas.drawArc(r, 0f, 360f, false, track)
-        if (fraction > 0f) canvas.drawArc(r, -90f, 360f * fraction, false, arc)
-        t1.textSize = w * 0.17f
-        t2.textSize = w * 0.065f
-        canvas.drawText(title, w / 2f, w / 2f + t1.textSize * 0.1f, t1)
-        canvas.drawText(subtitle, w / 2f, w / 2f + w * 0.16f, t2)
-    }
-}
 
 class MainActivity : Activity() {
 
@@ -301,6 +103,11 @@ class MainActivity : Activity() {
 
     private fun lp(top: Int = 0) = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(top) }
 
+    private fun weight(left: Int = 0, right: Int = 0) =
+        LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(left); rightMargin = dp(right) }
+
+    private fun size(w: Int, h: Int) = LinearLayout.LayoutParams(dp(w), dp(h))
+
     private fun greySwitch(): Switch = Switch(this).apply {
         val checked = intArrayOf(android.R.attr.state_checked)
         val none = intArrayOf()
@@ -318,15 +125,14 @@ class MainActivity : Activity() {
     private fun timeText(ms: Long): String =
         SimpleDateFormat("EEE h:mm a", Locale.getDefault()).format(Date(ms))
 
+    private fun divider(): View = View(this).apply { setBackgroundColor(0xFF333333.toInt()) }
+
     // ---- Build screens ---------------------------------------------------------------
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = BG
         window.navigationBarColor = BG
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility =
-            window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -353,15 +159,11 @@ class MainActivity : Activity() {
             tv("Scroll Blocker", 22f, WHITE, true),
             FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER)
         )
-        val gear = IconView(this, IconKind.GEAR, WHITE).apply {
-            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        }
-        bar.addView(
-            gear,
-            FrameLayout.LayoutParams(dp(28), dp(28), Gravity.END or Gravity.CENTER_VERTICAL).apply {
-                rightMargin = dp(20)
-            }
-        )
+        val gear = IconView(this, IconKind.GEAR, WHITE)
+        gear.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        val gearParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.END or Gravity.CENTER_VERTICAL)
+        gearParams.rightMargin = dp(20)
+        bar.addView(gear, gearParams)
         return bar
     }
 
@@ -371,79 +173,70 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(8), dp(16), dp(24))
         }
 
-        ring = RingView(this).apply { setOnClickListener { onRingTap() } }
-        col.addView(ring, LinearLayout.LayoutParams(dp(250), dp(250)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            topMargin = dp(16)
-            bottomMargin = dp(28)
-        })
+        ring = RingView(this)
+        ring.setOnClickListener { onRingTap() }
+        val ringParams = size(250, 250)
+        ringParams.gravity = Gravity.CENTER_HORIZONTAL
+        ringParams.topMargin = dp(16)
+        ringParams.bottomMargin = dp(28)
+        col.addView(ring, ringParams)
 
         // stats card
         blockingInLabel = tv("Blocking in", 13f, GREY)
         blockingInValue = tv("4h 0m", 24f, WHITE, true)
         useValue = tv("0h 0m", 24f, WHITE, true)
         val stats = rowBox()
-        stats.addView(IconView(this, IconKind.CLOCK, GREY), LinearLayout.LayoutParams(dp(32), dp(32)))
-        stats.addView(
-            column(blockingInLabel, blockingInValue),
-            LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(12) }
-        )
-        stats.addView(
-            View(this).apply { setBackgroundColor(0xFF333333.toInt()) },
-            LinearLayout.LayoutParams(dp(1), dp(48))
-        )
-        stats.addView(
-            IconView(this, IconKind.PHONE, GREY),
-            LinearLayout.LayoutParams(dp(28), dp(32)).apply { leftMargin = dp(14) }
-        )
-        stats.addView(
-            column(tv("Phone use today", 13f, GREY), useValue),
-            LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(12) }
-        )
+        stats.addView(IconView(this, IconKind.CLOCK, GREY), size(32, 32))
+        stats.addView(column(blockingInLabel, blockingInValue), weight(left = 12))
+        stats.addView(divider(), size(1, 48))
+        stats.addView(IconView(this, IconKind.PHONE, GREY), size(28, 32).apply { leftMargin = dp(14) })
+        stats.addView(column(tv("Phone use today", 13f, GREY), useValue), weight(left = 12))
         col.addView(stats, lp())
 
         // Auto Block Mode card
-        autoSwitch = greySwitch().apply {
-            setOnCheckedChangeListener { _, on ->
-                if (binding) return@setOnCheckedChangeListener
+        autoSwitch = greySwitch()
+        autoSwitch.setOnCheckedChangeListener { _, on ->
+            if (!binding) {
                 if (!on && ScrollBlockerService.lockUntilMs(prefs) > 0L) {
-                    Toast.makeText(this@MainActivity, "Can't turn off while a block is running", Toast.LENGTH_SHORT).show()
-                    refresh()
-                    return@setOnCheckedChangeListener
+                    Toast.makeText(this, "Can't turn off while a block is running", Toast.LENGTH_SHORT).show()
+                } else {
+                    prefs.edit().putBoolean(ScrollBlockerService.KEY_LIMIT_ENABLED, on).apply()
                 }
-                prefs.edit().putBoolean(ScrollBlockerService.KEY_LIMIT_ENABLED, on).apply()
                 refresh()
             }
         }
         val autoCard = rowBox()
-        autoCard.addView(IconView(this, IconKind.SHIELD, GREY), LinearLayout.LayoutParams(dp(38), dp(38)))
+        autoCard.addView(IconView(this, IconKind.SHIELD, GREY), size(38, 38))
         autoCard.addView(
             column(
                 tv("Auto Block Mode", 19f, WHITE, true),
                 tv("Block everything except your allowed apps after the limit", 13f, GREY)
             ),
-            LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(14); rightMargin = dp(8) }
+            weight(left = 14, right = 8)
         )
         autoCard.addView(autoSwitch)
         col.addView(autoCard, lp(16))
 
         // footer
-        val footer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        footer.addView(View(this).apply { setBackgroundColor(0xFF333333.toInt()) }, LinearLayout.LayoutParams(0, dp(1), 1f))
-        footer.addView(
-            tv("Stay focused. Be productive.", 16f, GREY),
-            LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(14); rightMargin = dp(14) }
-        )
-        footer.addView(View(this).apply { setBackgroundColor(0xFF333333.toInt()) }, LinearLayout.LayoutParams(0, dp(1), 1f))
+        val footer = LinearLayout(this)
+        footer.orientation = LinearLayout.HORIZONTAL
+        footer.gravity = Gravity.CENTER_VERTICAL
+        footer.addView(divider(), LinearLayout.LayoutParams(0, dp(1), 1f))
+        val footerText = tv("Stay focused. Be productive.", 16f, GREY)
+        val footerParams = LinearLayout.LayoutParams(WRAP, WRAP)
+        footerParams.leftMargin = dp(14)
+        footerParams.rightMargin = dp(14)
+        footer.addView(footerText, footerParams)
+        footer.addView(divider(), LinearLayout.LayoutParams(0, dp(1), 1f))
         col.addView(footer, lp(32))
 
-        lastBlocked = tv("", 12f, GREY).apply { gravity = Gravity.CENTER }
+        lastBlocked = tv("", 12f, GREY)
+        lastBlocked.gravity = Gravity.CENTER
         col.addView(lastBlocked, lp(16))
 
-        return ScrollView(this).apply { addView(col) }
+        val scroll = ScrollView(this)
+        scroll.addView(col)
+        return scroll
     }
 
     private fun buildAuto(): View {
@@ -458,56 +251,263 @@ class MainActivity : Activity() {
             background = rounded(0xFF111111.toInt(), 26)
             setPadding(dp(5), dp(5), dp(5), dp(5))
         }
-        tabTimer = tv("Timer", 17f, GREY, true).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(14), 0, dp(14))
-            setOnClickListener { showTab(true) }
-        }
-        tabAuto = tv("Auto Block", 17f, WHITE, true).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(14), 0, dp(14))
-            setOnClickListener { showTab(false) }
-        }
+        tabTimer = tv("Timer", 17f, GREY, true)
+        tabTimer.gravity = Gravity.CENTER
+        tabTimer.setPadding(0, dp(14), 0, dp(14))
+        tabTimer.setOnClickListener { showTab(true) }
+        tabAuto = tv("Auto Block", 17f, WHITE, true)
+        tabAuto.gravity = Gravity.CENTER
+        tabAuto.setPadding(0, dp(14), 0, dp(14))
+        tabAuto.setOnClickListener { showTab(false) }
         tabs.addView(tabTimer, LinearLayout.LayoutParams(0, WRAP, 1f))
         tabs.addView(tabAuto, LinearLayout.LayoutParams(0, WRAP, 1f))
         col.addView(tabs, lp())
 
-        // ---------- Auto Block panel ----------
-        autoPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        autoPanel = buildAutoPanel()
+        timerPanel = buildTimerPanel()
+        col.addView(autoPanel)
+        col.addView(timerPanel)
+
+        val scroll = ScrollView(this)
+        scroll.addView(col)
+        return scroll
+    }
+
+    private fun buildAutoPanel(): LinearLayout {
+        val panel = LinearLayout(this)
+        panel.orientation = LinearLayout.VERTICAL
 
         setupDesc = tv("", 14f, GREY)
         val setup = rowBox()
-        setup.addView(IconView(this, IconKind.BOLT, LIGHT), LinearLayout.LayoutParams(dp(34), dp(34)))
-        setup.addView(
-            column(tv("Auto Block Setup", 20f, WHITE, true), setupDesc),
-            LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(14) }
-        )
-        autoPanel.addView(setup, lp(16))
+        setup.addView(IconView(this, IconKind.BOLT, LIGHT), size(34, 34))
+        setup.addView(column(tv("Auto Block Setup", 20f, WHITE, true), setupDesc), weight(left = 14))
+        panel.addView(setup, lp(16))
 
         limitValue = tv("4h 0m", 30f, WHITE, true)
-        val limitRow = rowBox(CARD2).apply { setOnClickListener { showLimitDialog() } }
-        limitRow.addView(IconView(this, IconKind.CLOCK, GREY), LinearLayout.LayoutParams(dp(36), dp(36)))
-        limitRow.addView(
-            column(limitValue, tv("Set time limit", 14f, GREY)),
-            LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(14) }
-        )
-        limitRow.addView(IconView(this, IconKind.CHEVRON, GREY), LinearLayout.LayoutParams(dp(24), dp(24)))
-        autoPanel.addView(limitRow, lp(12))
+        val limitRow = rowBox(CARD2)
+        limitRow.setOnClickListener { showLimitDialog() }
+        limitRow.addView(IconView(this, IconKind.CLOCK, GREY), size(36, 36))
+        limitRow.addView(column(limitValue, tv("Set time limit", 14f, GREY)), weight(left = 14))
+        limitRow.addView(IconView(this, IconKind.CHEVRON, GREY), size(24, 24))
+        panel.addView(limitRow, lp(12))
 
         val apps = cardBox()
-        val appsHead = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        appsHead.addView(IconView(this, IconKind.GRID, GREY), LinearLayout.LayoutParams(dp(32), dp(32)))
+        val appsHead = LinearLayout(this)
+        appsHead.orientation = LinearLayout.HORIZONTAL
+        appsHead.gravity = Gravity.CENTER_VERTICAL
+        appsHead.addView(IconView(this, IconKind.GRID, GREY), size(32, 32))
         appsHead.addView(
             column(
                 tv("Apps to Block", 19f, WHITE, true),
                 tv("Everything except your allowed apps", 14f, GREY)
             ),
-            LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(14) }
+            weight(left = 14)
         )
         apps.addView(appsHead)
+
+        val allowedText = "Phone, Messages, Contacts, Camera, Gallery & Photos, Settings, Calculator, " +
+            "Clock, Calendar, Notes, ChatGPT, Instagram, WhatsApp, BHIM UPI, Rapido, " +
+            "Where is my train, Telegram, Gmail, Google Meet, Canva, Google Maps, Find Hub"
         val allowedBox = rowBox(CARD2)
         allowedBox.gravity = Gravity.TOP
-        allowedBox.addView(IconView(this, IconKind.CHECK, WHITE), 
+        allowedBox.addView(IconView(this, IconKind.CHECK, WHITE), size(30, 30))
+        allowedBox.addView(
+            column(tv("All apps except these", 16f, WHITE, true), tv(allowedText, 13f, GREY)),
+            weight(left = 14)
+        )
+        apps.addView(allowedBox, lp(14))
+        panel.addView(apps, lp(12))
+
+        igSwitch = greySwitch()
+        igSwitch.setOnCheckedChangeListener { _, on ->
+            if (!binding) prefs.edit().putBoolean(ScrollBlockerService.KEY_BLOCK_HOME, on).apply()
+        }
+        val igCard = rowBox()
+        igCard.addView(
+            column(
+                tv("Block Instagram Home & Search", 17f, WHITE, true),
+                tv("Sends you to Messages instead. Reels are always blocked.", 13f, GREY)
+            ),
+            weight(right = 10)
+        )
+        igCard.addView(igSwitch)
+        panel.addView(igCard, lp(12))
+
+        val save = tv("Save Settings", 18f, WHITE, true)
+        save.gravity = Gravity.CENTER
+        save.background = rounded(BTN, 30)
+        save.setPadding(0, dp(18), 0, dp(18))
+        save.setOnClickListener {
+            prefs.edit().putInt(ScrollBlockerService.KEY_LIMIT_MIN, pendingLimitMin).apply()
+            Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
+            refresh()
+        }
+        panel.addView(save, lp(18))
+
+        val infoText = "Once the limit is reached, everything except your allowed apps is blocked " +
+            "for 24 hours. It can't be paused from the app."
+        val info = rowBox()
+        info.addView(tv(infoText, 13f, GREY))
+        panel.addView(info, lp(12))
+        return panel
+    }
+
+    private fun buildTimerPanel(): LinearLayout {
+        val panel = LinearLayout(this)
+        panel.orientation = LinearLayout.VERTICAL
+
+        val card = cardBox()
+        card.addView(tv("Block now", 20f, WHITE, true))
+        card.addView(
+            tv("Blocks everything except your allowed apps for the time you choose. It can't be cancelled.", 14f, GREY),
+            lp(6)
+        )
+        val chipRow = LinearLayout(this)
+        chipRow.orientation = LinearLayout.HORIZONTAL
+        val options = listOf(30 to "30 min", 60 to "1 h", 120 to "2 h", 240 to "4 h")
+        for ((min, label) in options) {
+            val chip = tv(label, 15f, WHITE, true)
+            chip.gravity = Gravity.CENTER
+            chip.setPadding(0, dp(12), 0, dp(12))
+            chip.setOnClickListener {
+                timerMin = min
+                updateChips()
+            }
+            chips.add(min to chip)
+            chipRow.addView(chip, weight(right = 8))
+        }
+        card.addView(chipRow, lp(16))
+
+        startTimerBtn = tv("Start blocking now", 18f, WHITE, true)
+        startTimerBtn.gravity = Gravity.CENTER
+        startTimerBtn.background = rounded(BTN, 30)
+        startTimerBtn.setPadding(0, dp(18), 0, dp(18))
+        startTimerBtn.setOnClickListener { confirmTimer() }
+        card.addView(startTimerBtn, lp(18))
+
+        timerStatus = tv("", 14f, GREY)
+        timerStatus.gravity = Gravity.CENTER
+        card.addView(timerStatus, lp(12))
+
+        panel.addView(card, lp(16))
+        updateChips()
+        return panel
+    }
+
+    private fun bottomNav(): View {
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.setBackgroundColor(0xFF0F0F0F.toInt())
+        bar.setPadding(0, dp(8), 0, dp(10))
+        addNavItem(bar, "Home", IconKind.HOME, 0)
+        addNavItem(bar, "Auto Block", IconKind.GRID, 1)
+        return bar
+    }
+
+    private fun addNavItem(bar: LinearLayout, label: String, kind: IconKind, page: Int) {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.gravity = Gravity.CENTER_HORIZONTAL
+        box.setOnClickListener { showPage(page) }
+
+        val icon = IconView(this, kind, GREY)
+        val text = tv(label, 14f, GREY, true)
+        val line = View(this)
+        line.setBackgroundColor(WHITE)
+
+        box.addView(icon, size(28, 28))
+        box.addView(text, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(2) })
+        box.addView(line, size(56, 3).apply { topMargin = dp(6) })
+
+        navIcons.add(icon)
+        navLabels.add(text)
+        navLines.add(line)
+        bar.addView(box, LinearLayout.LayoutParams(0, WRAP, 1f))
+    }
+
+    // ---- Behaviour -------------------------------------------------------------------
+
+    private fun showPage(i: Int) {
+        homePage.visibility = if (i == 0) View.VISIBLE else View.GONE
+        autoPage.visibility = if (i == 1) View.VISIBLE else View.GONE
+        for (idx in navIcons.indices) {
+            val sel = idx == i
+            navIcons[idx].setTint(if (sel) WHITE else GREY)
+            navLabels[idx].setTextColor(if (sel) WHITE else GREY)
+            navLines[idx].visibility = if (sel) View.VISIBLE else View.INVISIBLE
+        }
+    }
+
+    private fun showTab(timer: Boolean) {
+        autoPanel.visibility = if (timer) View.GONE else View.VISIBLE
+        timerPanel.visibility = if (timer) View.VISIBLE else View.GONE
+        tabTimer.background = if (timer) rounded(0xFF262626.toInt(), 22) else null
+        tabAuto.background = if (!timer) rounded(0xFF262626.toInt(), 22) else null
+        tabTimer.setTextColor(if (timer) WHITE else GREY)
+        tabAuto.setTextColor(if (!timer) WHITE else GREY)
+    }
+
+    private fun updateChips() {
+        for ((min, chip) in chips) {
+            val sel = min == timerMin
+            chip.background = rounded(if (sel) WHITE else 0xFF262626.toInt(), 18)
+            chip.setTextColor(if (sel) BG else WHITE)
+        }
+    }
+
+    private fun updateLimitText() {
+        limitValue.text = fmtMin(pendingLimitMin)
+        setupDesc.text = "After ${fmtMin(pendingLimitMin)} of screen time, everything except your allowed apps will be blocked."
+    }
+
+    private fun showLimitDialog() {
+        val options = intArrayOf(60, 120, 180, 240, 300, 360, 480)
+        val labels = options.map { fmtMin(it) }.toTypedArray<CharSequence>()
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Set time limit")
+            .setItems(labels) { _, i ->
+                pendingLimitMin = options[i]
+                updateLimitText()
+            }
+            .show()
+    }
+
+    private fun confirmTimer() {
+        if (ScrollBlockerService.lockUntilMs(prefs) > 0L) {
+            Toast.makeText(this, "A block is already running", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!isServiceEnabled()) {
+            Toast.makeText(this, "Turn on Scroll Blocker in Accessibility settings first", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            return
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Start blocking?")
+            .setMessage("Everything except your allowed apps will be blocked for ${fmtMin(timerMin)}. You can't cancel it.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Start") { _, _ ->
+                prefs.edit()
+                    .putLong(ScrollBlockerService.KEY_LOCK_UNTIL, System.currentTimeMillis() + timerMin * 60_000L)
+                    .putBoolean(ScrollBlockerService.KEY_LOCK_FROM_LIMIT, false)
+                    .apply()
+                refresh()
+            }
+            .show()
+    }
+
+    private fun onRingTap() {
+        if (!isServiceEnabled()) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            return
+        }
+        val on = prefs.getBoolean(ScrollBlockerService.KEY_ENABLED, true)
+        prefs.edit().putBoolean(ScrollBlockerService.KEY_ENABLED, !on).apply()
+        refresh()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        pendingLimitMin = prefs.getInt(ScrollBlockerService.KEY_LIMIT_MIN, 240)
+        updateLimitText()
+   
