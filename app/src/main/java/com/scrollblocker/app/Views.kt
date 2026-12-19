@@ -12,20 +12,28 @@ import android.view.ViewGroup
 internal const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 internal const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
-// Only black, grey and white
-internal val BG = 0xFF000000.toInt()
-internal val CARD = 0xFF161616.toInt()
-internal val CARD2 = 0xFF1F1F1F.toInt()
-internal val WHITE = 0xFFFFFFFF.toInt()
-internal val LIGHT = 0xFFBDBDBD.toInt()
-internal val GREY = 0xFF9A9A9A.toInt()
-internal val DARK = 0xFF2A2A2A.toInt()
-internal val BTN = 0xFF3A3A3A.toInt()
+// Night mode flag (set by MainActivity before the screens are built)
+internal var night = false
 
-enum class IconKind { CLOCK, GRID, HOME, GEAR, CHECK, BOLT, SHIELD, PHONE, CHEVRON }
+// Only white and grey. Light mode = white + greys. Night mode = dark greys + white text (no pure black).
+internal val BG: Int get() = if (night) 0xFF212121.toInt() else 0xFFFFFFFF.toInt()
+internal val CARD: Int get() = if (night) 0xFF2C2C2C.toInt() else 0xFFF1F1F1.toInt()
+internal val CARD2: Int get() = if (night) 0xFF393939.toInt() else 0xFFE4E4E4.toInt()
+internal val TEXT: Int get() = if (night) 0xFFF5F5F5.toInt() else 0xFF424242.toInt()
+internal val LIGHT: Int get() = if (night) 0xFFBDBDBD.toInt() else 0xFF757575.toInt()
+internal val GREY: Int get() = if (night) 0xFF9E9E9E.toInt() else 0xFF757575.toInt()
+internal val DARK: Int get() = if (night) 0xFF3D3D3D.toInt() else 0xFFD9D9D9.toInt()
+internal val BTN: Int get() = if (night) 0xFF4A4A4A.toInt() else 0xFFD0D0D0.toInt()
+internal val TABBG: Int get() = if (night) 0xFF2A2A2A.toInt() else 0xFFE9E9E9.toInt()
+internal val TABSEL: Int get() = if (night) 0xFF424242.toInt() else 0xFFFFFFFF.toInt()
+internal val DIV: Int get() = if (night) 0xFF4A4A4A.toInt() else 0xFFD0D0D0.toInt()
+internal val NAV: Int get() = if (night) 0xFF2A2A2A.toInt() else 0xFFF5F5F5.toInt()
+internal val TRACK_ON: Int get() = if (night) 0xFF757575.toInt() else 0xFF9E9E9E.toInt()
+
+enum class IconKind { CLOCK, GRID, HOME, GEAR, CHECK, BOLT, SHIELD, PHONE, CHEVRON, MOON, SUN }
 
 /** Simple line icons drawn in code, so no image files are needed. */
-class IconView(context: Context, private val kind: IconKind, private var tint: Int = WHITE) : View(context) {
+class IconView(context: Context, private val kind: IconKind, private var tint: Int = TEXT) : View(context) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
@@ -144,6 +152,29 @@ class IconView(context: Context, private val kind: IconKind, private var tint: I
                 canvas.drawRoundRect(RectF(s * 0.27f, s * 0.07f, s * 0.73f, s * 0.93f), s * 0.09f, s * 0.09f, p)
                 canvas.drawLine(s * 0.44f, s * 0.8f, s * 0.56f, s * 0.8f, p)
             }
+            IconKind.MOON -> {
+                p.style = Paint.Style.FILL
+                val moon = Path().apply {
+                    addCircle(s * 0.5f, s * 0.5f, s * 0.38f, Path.Direction.CW)
+                }
+                val cut = Path().apply {
+                    addCircle(s * 0.68f, s * 0.38f, s * 0.32f, Path.Direction.CW)
+                }
+                moon.op(cut, Path.Op.DIFFERENCE)
+                canvas.drawPath(moon, p)
+            }
+            IconKind.SUN -> {
+                canvas.drawCircle(s * 0.5f, s * 0.5f, s * 0.2f, p)
+                for (i in 0 until 8) {
+                    val ang = Math.toRadians(i * 45.0)
+                    val c = Math.cos(ang).toFloat()
+                    val sn = Math.sin(ang).toFloat()
+                    canvas.drawLine(
+                        s * 0.5f + c * s * 0.32f, s * 0.5f + sn * s * 0.32f,
+                        s * 0.5f + c * s * 0.45f, s * 0.5f + sn * s * 0.45f, p
+                    )
+                }
+            }
             IconKind.CHEVRON -> {
                 val path = Path().apply {
                     moveTo(s * 0.36f, s * 0.2f)
@@ -170,7 +201,7 @@ class RingView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
     }
     private val t1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = WHITE
+        color = TEXT
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
