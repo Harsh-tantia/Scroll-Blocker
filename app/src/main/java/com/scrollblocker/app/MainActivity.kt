@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -24,6 +25,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private const val KEY_NIGHT = "night_mode"
+
 class MainActivity : Activity() {
 
     private val prefs by lazy { getSharedPreferences(ScrollBlockerService.PREFS, Context.MODE_PRIVATE) }
@@ -36,6 +39,8 @@ class MainActivity : Activity() {
     }
 
     private var binding = false
+    private var currentPage = 0
+    private var onTimerTab = false
 
     // pages
     private lateinit var homePage: View
@@ -49,7 +54,6 @@ class MainActivity : Activity() {
     private lateinit var blockingInLabel: TextView
     private lateinit var blockingInValue: TextView
     private lateinit var useValue: TextView
-    private lateinit var autoSwitch: Switch
     private lateinit var lastBlocked: TextView
 
     // auto block / timer
@@ -111,8 +115,8 @@ class MainActivity : Activity() {
     private fun greySwitch(): Switch = Switch(this).apply {
         val checked = intArrayOf(android.R.attr.state_checked)
         val none = intArrayOf()
-        thumbTintList = ColorStateList(arrayOf(checked, none), intArrayOf(WHITE, LIGHT))
-        trackTintList = ColorStateList(arrayOf(checked, none), intArrayOf(0xFF6B6B6B.toInt(), BTN))
+        thumbTintList = ColorStateList(arrayOf(checked, none), intArrayOf(TEXT, LIGHT))
+        trackTintList = ColorStateList(arrayOf(checked, none), intArrayOf(TRACK_ON, BTN))
     }
 
     private fun fmtMs(ms: Long): String {
@@ -125,14 +129,21 @@ class MainActivity : Activity() {
     private fun timeText(ms: Long): String =
         SimpleDateFormat("EEE h:mm a", Locale.getDefault()).format(Date(ms))
 
-    private fun divider(): View = View(this).apply { setBackgroundColor(0xFF333333.toInt()) }
+    private fun divider(): View = View(this).apply { setBackgroundColor(DIV) }
+
+    private fun dialogTheme() =
+        if (night) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert
 
     // ---- Build screens ---------------------------------------------------------------
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = BG
-        window.navigationBarColor = BG
+        night = prefs.getBoolean(KEY_NIGHT, false)
+        // The limit is always on, there is no switch to turn it off
+        prefs.edit().putBoolean(ScrollBlockerService.KEY_LIMIT_ENABLED, true).apply()
+        currentPage = savedInstanceState?.getInt("page", 0) ?: 0
+        onTimerTab = savedInstanceState?.getBoolean("timer", false) ?: false
+        applySystemBars()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -149,17 +160,47 @@ class MainActivity : Activity() {
         root.addView(bottomNav(), LinearLayout.LayoutParams(MATCH, WRAP))
         setContentView(root)
 
-        showPage(0)
-        showTab(false)
+        showPage(currentPage)
+        showTab(onTimerTab)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("page", currentPage)
+        outState.putBoolean("timer", onTimerTab)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySystemBars() {
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
+        var flags = window.decorView.systemUiVisibility
+        if (night) {
+            flags = flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+            if (Build.VERSION.SDK_INT >= 26) flags = flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+        } else {
+            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (Build.VERSION.SDK_INT >= 26) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+        window.decorView.systemUiVisibility = flags
     }
 
     private fun topBar(): View {
         val bar = FrameLayout(this)
         bar.addView(
-            tv("Scroll Blocker", 22f, WHITE, true),
+            tv("Scroll Blocker", 22f, TEXT, true),
             FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER)
         )
-        val gear = IconView(this, IconKind.GEAR, WHITE)
+        val mode = IconView(this, if (night) IconKind.SUN else IconKind.MOON, TEXT)
+        mode.setOnClickListener {
+            prefs.edit().putBoolean(KEY_NIGHT, !night).apply()
+            recreate()
+        }
+        val modeParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.START or Gravity.CENTER_VERTICAL)
+        modeParams.leftMargin = dp(20)
+        bar.addView(mode, modeParams)
+
+        val gear = IconView(this, IconKind.GEAR, TEXT)
         gear.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         val gearParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.END or Gravity.CENTER_VERTICAL)
         gearParams.rightMargin = dp(20)
@@ -183,8 +224,8 @@ class MainActivity : Activity() {
 
         // stats card
         blockingInLabel = tv("Blocking in", 13f, GREY)
-        blockingInValue = tv("4h 0m", 24f, WHITE, true)
-        useValue = tv("0h 0m", 24f, WHITE, true)
+        blockingInValue = tv("4h 0m", 24f, TEXT, true)
+        useValue = tv("0h 0m", 24f, TEXT, true)
         val stats = rowBox()
         stats.addView(IconView(this, IconKind.CLOCK, GREY), size(32, 32))
         stats.addView(column(blockingInLabel, blockingInValue), weight(left = 12))
@@ -193,28 +234,16 @@ class MainActivity : Activity() {
         stats.addView(column(tv("Phone use today", 13f, GREY), useValue), weight(left = 12))
         col.addView(stats, lp())
 
-        // Auto Block Mode card
-        autoSwitch = greySwitch()
-        autoSwitch.setOnCheckedChangeListener { _, on ->
-            if (!binding) {
-                if (!on && ScrollBlockerService.lockUntilMs(prefs) > 0L) {
-                    Toast.makeText(this, "Can't turn off while a block is running", Toast.LENGTH_SHORT).show()
-                } else {
-                    prefs.edit().putBoolean(ScrollBlockerService.KEY_LIMIT_ENABLED, on).apply()
-                }
-                refresh()
-            }
-        }
+        // Auto Block info (no switch: the limit is always on and a lock can't be undone)
         val autoCard = rowBox()
         autoCard.addView(IconView(this, IconKind.SHIELD, GREY), size(38, 38))
         autoCard.addView(
             column(
-                tv("Auto Block Mode", 19f, WHITE, true),
-                tv("Block everything except your allowed apps after the limit", 13f, GREY)
+                tv("Auto Block is always on", 19f, TEXT, true),
+                tv("After the limit, everything except your allowed apps is blocked for 24 hours. Once locked, there is no way back.", 13f, GREY)
             ),
-            weight(left = 14, right = 8)
+            weight(left = 14)
         )
-        autoCard.addView(autoSwitch)
         col.addView(autoCard, lp(16))
 
         // footer
@@ -248,14 +277,14 @@ class MainActivity : Activity() {
         // Timer | Auto Block tabs
         val tabs = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = rounded(0xFF111111.toInt(), 26)
+            background = rounded(TABBG, 26)
             setPadding(dp(5), dp(5), dp(5), dp(5))
         }
         tabTimer = tv("Timer", 17f, GREY, true)
         tabTimer.gravity = Gravity.CENTER
         tabTimer.setPadding(0, dp(14), 0, dp(14))
         tabTimer.setOnClickListener { showTab(true) }
-        tabAuto = tv("Auto Block", 17f, WHITE, true)
+        tabAuto = tv("Auto Block", 17f, TEXT, true)
         tabAuto.gravity = Gravity.CENTER
         tabAuto.setPadding(0, dp(14), 0, dp(14))
         tabAuto.setOnClickListener { showTab(false) }
@@ -280,10 +309,10 @@ class MainActivity : Activity() {
         setupDesc = tv("", 14f, GREY)
         val setup = rowBox()
         setup.addView(IconView(this, IconKind.BOLT, LIGHT), size(34, 34))
-        setup.addView(column(tv("Auto Block Setup", 20f, WHITE, true), setupDesc), weight(left = 14))
+        setup.addView(column(tv("Auto Block Setup", 20f, TEXT, true), setupDesc), weight(left = 14))
         panel.addView(setup, lp(16))
 
-        limitValue = tv("4h 0m", 30f, WHITE, true)
+        limitValue = tv("4h 0m", 30f, TEXT, true)
         val limitRow = rowBox(CARD2)
         limitRow.setOnClickListener { showLimitDialog() }
         limitRow.addView(IconView(this, IconKind.CLOCK, GREY), size(36, 36))
@@ -298,7 +327,7 @@ class MainActivity : Activity() {
         appsHead.addView(IconView(this, IconKind.GRID, GREY), size(32, 32))
         appsHead.addView(
             column(
-                tv("Apps to Block", 19f, WHITE, true),
+                tv("Apps to Block", 19f, TEXT, true),
                 tv("Everything except your allowed apps", 14f, GREY)
             ),
             weight(left = 14)
@@ -310,9 +339,9 @@ class MainActivity : Activity() {
             "Where is my train, Telegram, Gmail, Google Meet, Canva, Google Maps, Find Hub"
         val allowedBox = rowBox(CARD2)
         allowedBox.gravity = Gravity.TOP
-        allowedBox.addView(IconView(this, IconKind.CHECK, WHITE), size(30, 30))
+        allowedBox.addView(IconView(this, IconKind.CHECK, TEXT), size(30, 30))
         allowedBox.addView(
-            column(tv("All apps except these", 16f, WHITE, true), tv(allowedText, 13f, GREY)),
+            column(tv("All apps except these", 16f, TEXT, true), tv(allowedText, 13f, GREY)),
             weight(left = 14)
         )
         apps.addView(allowedBox, lp(14))
@@ -325,7 +354,7 @@ class MainActivity : Activity() {
         val igCard = rowBox()
         igCard.addView(
             column(
-                tv("Block Instagram Home & Search", 17f, WHITE, true),
+                tv("Block Instagram Home & Search", 17f, TEXT, true),
                 tv("Sends you to Messages instead. Reels are always blocked.", 13f, GREY)
             ),
             weight(right = 10)
@@ -333,11 +362,15 @@ class MainActivity : Activity() {
         igCard.addView(igSwitch)
         panel.addView(igCard, lp(12))
 
-        val save = tv("Save Settings", 18f, WHITE, true)
+        val save = tv("Save Settings", 18f, TEXT, true)
         save.gravity = Gravity.CENTER
         save.background = rounded(BTN, 30)
         save.setPadding(0, dp(18), 0, dp(18))
         save.setOnClickListener {
+            if (ScrollBlockerService.lockUntilMs(prefs) > 0L) {
+                Toast.makeText(this, "Locked. Settings can't be changed until it unlocks", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             prefs.edit().putInt(ScrollBlockerService.KEY_LIMIT_MIN, pendingLimitMin).apply()
             Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
             refresh()
@@ -345,7 +378,7 @@ class MainActivity : Activity() {
         panel.addView(save, lp(18))
 
         val infoText = "Once the limit is reached, everything except your allowed apps is blocked " +
-            "for 24 hours. It can't be paused from the app."
+            "for 24 hours. It can't be paused or undone."
         val info = rowBox()
         info.addView(tv(infoText, 13f, GREY))
         panel.addView(info, lp(12))
@@ -357,7 +390,7 @@ class MainActivity : Activity() {
         panel.orientation = LinearLayout.VERTICAL
 
         val card = cardBox()
-        card.addView(tv("Block now", 20f, WHITE, true))
+        card.addView(tv("Block now", 20f, TEXT, true))
         card.addView(
             tv("Blocks everything except your allowed apps for the time you choose. It can't be cancelled.", 14f, GREY),
             lp(6)
@@ -366,7 +399,7 @@ class MainActivity : Activity() {
         chipRow.orientation = LinearLayout.HORIZONTAL
         val options = listOf(30 to "30 min", 60 to "1 h", 120 to "2 h", 240 to "4 h")
         for ((min, label) in options) {
-            val chip = tv(label, 15f, WHITE, true)
+            val chip = tv(label, 15f, TEXT, true)
             chip.gravity = Gravity.CENTER
             chip.setPadding(0, dp(12), 0, dp(12))
             chip.setOnClickListener {
@@ -378,7 +411,7 @@ class MainActivity : Activity() {
         }
         card.addView(chipRow, lp(16))
 
-        startTimerBtn = tv("Start blocking now", 18f, WHITE, true)
+        startTimerBtn = tv("Start blocking now", 18f, TEXT, true)
         startTimerBtn.gravity = Gravity.CENTER
         startTimerBtn.background = rounded(BTN, 30)
         startTimerBtn.setPadding(0, dp(18), 0, dp(18))
@@ -397,7 +430,7 @@ class MainActivity : Activity() {
     private fun bottomNav(): View {
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
-        bar.setBackgroundColor(0xFF0F0F0F.toInt())
+        bar.setBackgroundColor(NAV)
         bar.setPadding(0, dp(8), 0, dp(10))
         addNavItem(bar, "Home", IconKind.HOME, 0)
         addNavItem(bar, "Auto Block", IconKind.GRID, 1)
@@ -413,7 +446,7 @@ class MainActivity : Activity() {
         val icon = IconView(this, kind, GREY)
         val text = tv(label, 14f, GREY, true)
         val line = View(this)
-        line.setBackgroundColor(WHITE)
+        line.setBackgroundColor(TEXT)
 
         box.addView(icon, size(28, 28))
         box.addView(text, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(2) })
@@ -428,30 +461,32 @@ class MainActivity : Activity() {
     // ---- Behaviour -------------------------------------------------------------------
 
     private fun showPage(i: Int) {
+        currentPage = i
         homePage.visibility = if (i == 0) View.VISIBLE else View.GONE
         autoPage.visibility = if (i == 1) View.VISIBLE else View.GONE
         for (idx in navIcons.indices) {
             val sel = idx == i
-            navIcons[idx].setTint(if (sel) WHITE else GREY)
-            navLabels[idx].setTextColor(if (sel) WHITE else GREY)
+            navIcons[idx].setTint(if (sel) TEXT else GREY)
+            navLabels[idx].setTextColor(if (sel) TEXT else GREY)
             navLines[idx].visibility = if (sel) View.VISIBLE else View.INVISIBLE
         }
     }
 
     private fun showTab(timer: Boolean) {
+        onTimerTab = timer
         autoPanel.visibility = if (timer) View.GONE else View.VISIBLE
         timerPanel.visibility = if (timer) View.VISIBLE else View.GONE
-        tabTimer.background = if (timer) rounded(0xFF262626.toInt(), 22) else null
-        tabAuto.background = if (!timer) rounded(0xFF262626.toInt(), 22) else null
-        tabTimer.setTextColor(if (timer) WHITE else GREY)
-        tabAuto.setTextColor(if (!timer) WHITE else GREY)
+        tabTimer.background = if (timer) rounded(TABSEL, 22) else null
+        tabAuto.background = if (!timer) rounded(TABSEL, 22) else null
+        tabTimer.setTextColor(if (timer) TEXT else GREY)
+        tabAuto.setTextColor(if (!timer) TEXT else GREY)
     }
 
     private fun updateChips() {
         for ((min, chip) in chips) {
             val sel = min == timerMin
-            chip.background = rounded(if (sel) WHITE else 0xFF262626.toInt(), 18)
-            chip.setTextColor(if (sel) BG else WHITE)
+            chip.background = rounded(if (sel) TEXT else CARD2, 18)
+            chip.setTextColor(if (sel) BG else TEXT)
         }
     }
 
@@ -461,9 +496,13 @@ class MainActivity : Activity() {
     }
 
     private fun showLimitDialog() {
+        if (ScrollBlockerService.lockUntilMs(prefs) > 0L) {
+            Toast.makeText(this, "Locked. Settings can't be changed until it unlocks", Toast.LENGTH_SHORT).show()
+            return
+        }
         val options = intArrayOf(60, 120, 180, 240, 300, 360, 480)
         val labels = options.map { fmtMin(it) }.toTypedArray<CharSequence>()
-        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+        AlertDialog.Builder(this, dialogTheme())
             .setTitle("Set time limit")
             .setItems(labels) { _, i ->
                 pendingLimitMin = options[i]
@@ -482,7 +521,7 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             return
         }
-        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+        AlertDialog.Builder(this, dialogTheme())
             .setTitle("Start blocking?")
             .setMessage("Everything except your allowed apps will be blocked for ${fmtMin(timerMin)}. You can't cancel it.")
             .setNegativeButton("Cancel", null)
@@ -497,6 +536,10 @@ class MainActivity : Activity() {
     }
 
     private fun onRingTap() {
+        if (ScrollBlockerService.lockUntilMs(prefs) > 0L) {
+            Toast.makeText(this, "Locked. No way back until it unlocks", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (!isServiceEnabled()) {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             return
@@ -549,8 +592,6 @@ class MainActivity : Activity() {
 
         // switches (set without firing the listeners)
         binding = true
-        autoSwitch.isChecked = limitOn
-        autoSwitch.isEnabled = lockUntil == 0L
         igSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_BLOCK_HOME, true)
         binding = false
 
@@ -570,4 +611,3 @@ class MainActivity : Activity() {
         return enabled.split(':').any { it.equals(me, ignoreCase = true) }
     }
 }
-   
