@@ -2,11 +2,14 @@ package com.scrollblocker.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
@@ -15,7 +18,9 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.widget.CheckBox
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -26,6 +31,9 @@ import java.util.Date
 import java.util.Locale
 
 private const val KEY_NIGHT = "night_mode"
+private const val ADGUARD_HOST = "dns.adguard-dns.com"
+
+private class AppItem(val pkg: String, val name: String, val icon: Drawable)
 
 class MainActivity : Activity() {
 
@@ -45,6 +53,16 @@ class MainActivity : Activity() {
     // pages
     private lateinit var homePage: View
     private lateinit var autoPage: View
+    private lateinit var appsPage: View
+    private lateinit var appsList: LinearLayout
+    private var appsLoaded = false
+    private lateinit var modeAllChip: TextView
+    private lateinit var modeOnlyChip: TextView
+    private lateinit var modeInfo: TextView
+    private lateinit var alwaysRow: LinearLayout
+    private lateinit var alwaysSwitch: Switch
+    private lateinit var adSwitch: Switch
+    private lateinit var adStatus: TextView
     private val navIcons = mutableListOf<IconView>()
     private val navLabels = mutableListOf<TextView>()
     private val navLines = mutableListOf<View>()
@@ -154,14 +172,17 @@ class MainActivity : Activity() {
         val content = FrameLayout(this)
         homePage = buildHome()
         autoPage = buildAuto()
+        appsPage = buildApps()
         content.addView(homePage, FrameLayout.LayoutParams(MATCH, MATCH))
         content.addView(autoPage, FrameLayout.LayoutParams(MATCH, MATCH))
+        content.addView(appsPage, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
         root.addView(bottomNav(), LinearLayout.LayoutParams(MATCH, WRAP))
         setContentView(root)
 
         showPage(currentPage)
         showTab(onTimerTab)
+        updateModeUi()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -246,6 +267,32 @@ class MainActivity : Activity() {
         )
         col.addView(autoCard, lp(16))
 
+        // Ad blocker card
+        adSwitch = greySwitch()
+        adSwitch.setOnCheckedChangeListener { _, on ->
+            if (!binding) {
+                prefs.edit().putBoolean(ScrollBlockerService.KEY_ADBLOCK, on).apply()
+                if (setPrivateDns(on)) {
+                    Toast.makeText(this, if (on) "Ad blocker ON" else "Ad blocker OFF", Toast.LENGTH_SHORT).show()
+                } else {
+                    showManualAdBlock(on)
+                }
+                refresh()
+            }
+        }
+        adStatus = tv("", 13f, GREY)
+        adStatus.setOnClickListener {
+            if (prefs.getBoolean(ScrollBlockerService.KEY_ADBLOCK, false) && !adBlockActive()) showManualAdBlock(true)
+        }
+        val adTag = tv("AD", 14f, GREY, true)
+        adTag.gravity = Gravity.CENTER
+        adTag.background = rounded(CARD2, 10)
+        val adCard = rowBox()
+        adCard.addView(adTag, size(38, 38))
+        adCard.addView(column(tv("Ad blocker", 19f, TEXT, true), adStatus), weight(left = 14, right = 8))
+        adCard.addView(adSwitch)
+        col.addView(adCard, lp(12))
+
         // footer
         val footer = LinearLayout(this)
         footer.orientation = LinearLayout.HORIZONTAL
@@ -328,7 +375,7 @@ class MainActivity : Activity() {
         appsHead.addView(
             column(
                 tv("Apps to Block", 19f, TEXT, true),
-                tv("Everything except your allowed apps", 14f, GREY)
+                tv("Choose them in the Apps tab", 14f, GREY)
             ),
             weight(left = 14)
         )
@@ -378,7 +425,7 @@ class MainActivity : Activity() {
         panel.addView(save, lp(18))
 
         val infoText = "Once the limit is reached, everything except your allowed apps is blocked " +
-            "for 24 hours. It can't be paused or undone."
+            "for 24 hours. It can't be paused or undone. Payment and banking apps are never blocked."
         val info = rowBox()
         info.addView(tv(infoText, 13f, GREY))
         panel.addView(info, lp(12))
@@ -433,7 +480,8 @@ class MainActivity : Activity() {
         bar.setBackgroundColor(NAV)
         bar.setPadding(0, dp(8), 0, dp(10))
         addNavItem(bar, "Home", IconKind.HOME, 0)
-        addNavItem(bar, "Auto Block", IconKind.GRID, 1)
+        addNavItem(bar, "Auto Block", IconKind.SHIELD, 1)
+        addNavItem(bar, "Apps", IconKind.GRID, 2)
         return bar
     }
 
@@ -464,6 +512,8 @@ class MainActivity : Activity() {
         currentPage = i
         homePage.visibility = if (i == 0) View.VISIBLE else View.GONE
         autoPage.visibility = if (i == 1) View.VISIBLE else View.GONE
+        appsPage.visibility = if (i == 2) View.VISIBLE else View.GONE
+        if (i == 2) loadApps()
         for (idx in navIcons.indices) {
             val sel = idx == i
             navIcons[idx].setTint(if (sel) TEXT else GREY)
@@ -553,6 +603,11 @@ class MainActivity : Activity() {
         super.onResume()
         pendingLimitMin = prefs.getInt(ScrollBlockerService.KEY_LIMIT_MIN, 240)
         updateLimitText()
+        updateModeUi()
+        // Keep the ad blocker on if you turned it on (works silently when the extra permission is granted)
+        if (prefs.getBoolean(ScrollBlockerService.KEY_ADBLOCK, false) && !adBlockActive()) {
+            setPrivateDns(true)
+        }
         ui.post(refresher)
     }
 
@@ -593,7 +648,18 @@ class MainActivity : Activity() {
         // switches (set without firing the listeners)
         binding = true
         igSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_BLOCK_HOME, true)
+        adSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_ADBLOCK, false)
         binding = false
+
+        // ad blocker status
+        val adOn = prefs.getBoolean(ScrollBlockerService.KEY_ADBLOCK, false)
+        adStatus.text = if (adOn && adBlockActive()) {
+            "Active. Ads and trackers are blocked on this phone"
+        } else if (adOn) {
+            "Not active yet. Tap here to finish setup"
+        } else {
+            "Off"
+        }
 
         // timer tab
         timerStatus.text = if (lockUntil > 0L) "Blocked until ${timeText(lockUntil)}" else ""
@@ -602,6 +668,205 @@ class MainActivity : Activity() {
         // helps you find the package name of an allowed app that got blocked by mistake
         val last = prefs.getString(ScrollBlockerService.KEY_LAST_BLOCKED, null)
         lastBlocked.text = if (last != null) "Last blocked app: $last" else ""
+    }
+
+    // ---- Apps tab --------------------------------------------------------------------
+
+    private fun lockBlocked(): Boolean {
+        if (ScrollBlockerService.lockUntilMs(prefs) > 0L) {
+            Toast.makeText(this, "Locked. This can't be changed until it unlocks", Toast.LENGTH_SHORT).show()
+            return true
+        }
+        return false
+    }
+
+    private fun buildApps(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(24))
+        }
+        col.addView(tv("Choose apps", 22f, TEXT, true), lp(8))
+
+        val chipRow = LinearLayout(this)
+        chipRow.orientation = LinearLayout.HORIZONTAL
+        modeAllChip = tv("Block all except ticked", 14f, TEXT, true)
+        modeOnlyChip = tv("Block only ticked", 14f, TEXT, true)
+        modeAllChip.gravity = Gravity.CENTER
+        modeOnlyChip.gravity = Gravity.CENTER
+        modeAllChip.setPadding(0, dp(12), 0, dp(12))
+        modeOnlyChip.setPadding(0, dp(12), 0, dp(12))
+        modeAllChip.setOnClickListener { setMode(ScrollBlockerService.MODE_ALL_EXCEPT) }
+        modeOnlyChip.setOnClickListener { setMode(ScrollBlockerService.MODE_ONLY_CHOSEN) }
+        chipRow.addView(modeAllChip, weight(right = 8))
+        chipRow.addView(modeOnlyChip, weight())
+        col.addView(chipRow, lp(14))
+
+        modeInfo = tv("", 13f, GREY)
+        col.addView(modeInfo, lp(10))
+
+        alwaysSwitch = greySwitch()
+        alwaysSwitch.setOnCheckedChangeListener { _, on ->
+            if (!binding) {
+                if (lockBlocked()) {
+                    binding = true
+                    alwaysSwitch.isChecked = !on
+                    binding = false
+                } else {
+                    prefs.edit().putBoolean(ScrollBlockerService.KEY_CHOSEN_ALWAYS, on).apply()
+                }
+            }
+        }
+        alwaysRow = rowBox()
+        alwaysRow.addView(
+            column(
+                tv("Block them all the time", 16f, TEXT, true),
+                tv("Off = only during a lock. On = blocked right now too.", 13f, GREY)
+            ),
+            weight(right = 10)
+        )
+        alwaysRow.addView(alwaysSwitch)
+        col.addView(alwaysRow, lp(12))
+
+        appsList = LinearLayout(this)
+        appsList.orientation = LinearLayout.VERTICAL
+        appsList.addView(tv("Loading apps...", 14f, GREY))
+        col.addView(appsList, lp(8))
+
+        val scroll = ScrollView(this)
+        scroll.addView(col)
+        return scroll
+    }
+
+    private fun setMode(m: Int) {
+        if (lockBlocked()) return
+        prefs.edit().putInt(ScrollBlockerService.KEY_MODE, m).apply()
+        updateModeUi()
+    }
+
+    private fun styleChip(chip: TextView, selected: Boolean) {
+        chip.background = rounded(if (selected) TEXT else CARD2, 18)
+        chip.setTextColor(if (selected) BG else TEXT)
+    }
+
+    private fun updateModeUi() {
+        val m = prefs.getInt(ScrollBlockerService.KEY_MODE, ScrollBlockerService.MODE_ALL_EXCEPT)
+        val only = m == ScrollBlockerService.MODE_ONLY_CHOSEN
+        styleChip(modeAllChip, !only)
+        styleChip(modeOnlyChip, only)
+        modeInfo.text = if (only) {
+            "Only the apps you tick below are blocked."
+        } else {
+            "During a lock everything is blocked except the built-in allowed apps, payment apps and the apps you tick below."
+        }
+        alwaysRow.visibility = if (only) View.VISIBLE else View.GONE
+        binding = true
+        alwaysSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_CHOSEN_ALWAYS, false)
+        binding = false
+    }
+
+    private fun loadApps() {
+        if (appsLoaded) return
+        appsLoaded = true
+        Thread {
+            val pm = packageManager
+            val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val items = pm.queryIntentActivities(launch, 0)
+                .map { AppItem(it.activityInfo.packageName, it.loadLabel(pm).toString(), it.loadIcon(pm)) }
+                .filter { it.pkg != packageName }
+                .distinctBy { it.pkg }
+                .sortedBy { it.name.lowercase() }
+            runOnUiThread { showApps(items) }
+        }.start()
+    }
+
+    private fun showApps(items: List<AppItem>) {
+        appsList.removeAllViews()
+        val chosen = HashSet(prefs.getStringSet(ScrollBlockerService.KEY_CHOSEN, emptySet()) ?: emptySet())
+        for (item in items) {
+            val row = rowBox()
+            val icon = ImageView(this)
+            icon.setImageDrawable(item.icon)
+            row.addView(icon, size(40, 40))
+            row.addView(tv(item.name, 16f, TEXT), weight(left = 14, right = 8))
+            val cb = CheckBox(this)
+            cb.buttonTintList = ColorStateList.valueOf(TEXT)
+            cb.isChecked = chosen.contains(item.pkg)
+            cb.setOnCheckedChangeListener { _, on ->
+                if (!binding) {
+                    if (lockBlocked()) {
+                        binding = true
+                        cb.isChecked = !on
+                        binding = false
+                    } else {
+                        toggleChosen(item.pkg, on)
+                    }
+                }
+            }
+            row.setOnClickListener { cb.toggle() }
+            row.addView(cb)
+            appsList.addView(row, lp(8))
+        }
+    }
+
+    private fun toggleChosen(pkg: String, on: Boolean) {
+        val set = HashSet(prefs.getStringSet(ScrollBlockerService.KEY_CHOSEN, emptySet()) ?: emptySet())
+        if (on) set.add(pkg) else set.remove(pkg)
+        prefs.edit().putStringSet(ScrollBlockerService.KEY_CHOSEN, set).apply()
+    }
+
+    // ---- Ad blocker (system-wide, through Private DNS) -------------------------------
+
+    private fun adBlockActive(): Boolean {
+        val dnsMode = Settings.Global.getString(contentResolver, "private_dns_mode") ?: ""
+        val host = Settings.Global.getString(contentResolver, "private_dns_specifier") ?: ""
+        return dnsMode == "hostname" && host.contains("adguard")
+    }
+
+    /** Works by itself only if the one-time extra permission was granted; otherwise returns false. */
+    private fun setPrivateDns(on: Boolean): Boolean {
+        return try {
+            if (on) {
+                Settings.Global.putString(contentResolver, "private_dns_specifier", ADGUARD_HOST)
+                Settings.Global.putString(contentResolver, "private_dns_mode", "hostname")
+            } else {
+                Settings.Global.putString(contentResolver, "private_dns_mode", "opportunistic")
+            }
+            true
+        } catch (e: SecurityException) {
+            false
+        }
+    }
+
+    private fun showManualAdBlock(on: Boolean) {
+        val message: String
+        if (on) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("dns", ADGUARD_HOST))
+            message = "The address $ADGUARD_HOST is copied.\n\n" +
+                "1. Tap Open settings\n" +
+                "2. Choose Private DNS provider hostname\n" +
+                "3. Paste the address and Save"
+        } else {
+            message = "Tap Open settings and choose Off or Automatic under Private DNS."
+        }
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle(if (on) "Turn on ad blocker" else "Turn off ad blocker")
+            .setMessage(message)
+            .setNegativeButton("Later", null)
+            .setPositiveButton("Open settings") { _, _ -> openPrivateDns() }
+            .show()
+    }
+
+    private fun openPrivateDns() {
+        val actions = listOf("android.settings.PRIVATE_DNS_SETTINGS", Settings.ACTION_WIRELESS_SETTINGS, Settings.ACTION_SETTINGS)
+        for (a in actions) {
+            try {
+                startActivity(Intent(a))
+                return
+            } catch (e: Exception) {
+                // try the next one
+            }
+        }
     }
 
     private fun isServiceEnabled(): Boolean {
