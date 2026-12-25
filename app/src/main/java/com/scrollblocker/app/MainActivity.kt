@@ -2,6 +2,7 @@ package com.scrollblocker.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.admin.DevicePolicyManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -19,6 +20,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -56,9 +58,8 @@ class MainActivity : Activity() {
     private lateinit var appsPage: View
     private lateinit var appsList: LinearLayout
     private var appsLoaded = false
-    private lateinit var modeAllChip: TextView
-    private lateinit var modeOnlyChip: TextView
-    private lateinit var modeInfo: TextView
+    private lateinit var guardSwitch: Switch
+    private lateinit var guardStatus: TextView
     private lateinit var alwaysRow: LinearLayout
     private lateinit var alwaysSwitch: Switch
     private lateinit var adSwitch: Switch
@@ -261,7 +262,7 @@ class MainActivity : Activity() {
         autoCard.addView(
             column(
                 tv("Auto Block is always on", 19f, TEXT, true),
-                tv("After the limit, everything except your allowed apps is blocked for 24 hours. Once locked, there is no way back.", 13f, GREY)
+                tv("After the limit, the apps you chose are blocked for 24 hours. Once locked, there is no way back.", 13f, GREY)
             ),
             weight(left = 14)
         )
@@ -292,6 +293,23 @@ class MainActivity : Activity() {
         adCard.addView(column(tv("Ad blocker", 19f, TEXT, true), adStatus), weight(left = 14, right = 8))
         adCard.addView(adSwitch)
         col.addView(adCard, lp(12))
+
+        // Uninstall protection card
+        guardSwitch = greySwitch()
+        guardSwitch.setOnCheckedChangeListener { _, on ->
+            if (!binding) onGuardToggle(on)
+        }
+        guardStatus = tv("", 13f, GREY)
+        guardStatus.setOnClickListener {
+            if (Guard.isArmed(prefs) && !Guard.isUnlocked(prefs)) {
+                startActivity(Intent(this, QuizActivity::class.java))
+            }
+        }
+        val guardCard = rowBox()
+        guardCard.addView(IconView(this, IconKind.CHECK, GREY), size(38, 38))
+        guardCard.addView(column(tv("Uninstall protection", 19f, TEXT, true), guardStatus), weight(left = 14, right = 8))
+        guardCard.addView(guardSwitch)
+        col.addView(guardCard, lp(12))
 
         // footer
         val footer = LinearLayout(this)
@@ -381,14 +399,12 @@ class MainActivity : Activity() {
         )
         apps.addView(appsHead)
 
-        val allowedText = "Phone, Messages, Contacts, Camera, Gallery & Photos, Settings, Calculator, " +
-            "Clock, Calendar, Notes, ChatGPT, Instagram, WhatsApp, BHIM UPI, Rapido, " +
-            "Where is my train, Telegram, Gmail, Google Meet, Canva, Google Maps, Find Hub"
+        val allowedText = "The apps you tick in the Apps tab. Untick the ones you want to keep using."
         val allowedBox = rowBox(CARD2)
         allowedBox.gravity = Gravity.TOP
         allowedBox.addView(IconView(this, IconKind.CHECK, TEXT), size(30, 30))
         allowedBox.addView(
-            column(tv("All apps except these", 16f, TEXT, true), tv(allowedText, 13f, GREY)),
+            column(tv("Your chosen apps", 16f, TEXT, true), tv(allowedText, 13f, GREY)),
             weight(left = 14)
         )
         apps.addView(allowedBox, lp(14))
@@ -424,8 +440,8 @@ class MainActivity : Activity() {
         }
         panel.addView(save, lp(18))
 
-        val infoText = "Once the limit is reached, everything except your allowed apps is blocked " +
-            "for 24 hours. It can't be paused or undone. Payment and banking apps are never blocked."
+        val infoText = "Once the limit is reached, the apps you chose are blocked " +
+            "for 24 hours. It can't be paused or undone."
         val info = rowBox()
         info.addView(tv(infoText, 13f, GREY))
         panel.addView(info, lp(12))
@@ -439,7 +455,7 @@ class MainActivity : Activity() {
         val card = cardBox()
         card.addView(tv("Block now", 20f, TEXT, true))
         card.addView(
-            tv("Blocks everything except your allowed apps for the time you choose. It can't be cancelled.", 14f, GREY),
+            tv("Blocks the apps you chose for the time you pick. It can't be cancelled.", 14f, GREY),
             lp(6)
         )
         val chipRow = LinearLayout(this)
@@ -542,7 +558,7 @@ class MainActivity : Activity() {
 
     private fun updateLimitText() {
         limitValue.text = fmtMin(pendingLimitMin)
-        setupDesc.text = "After ${fmtMin(pendingLimitMin)} of screen time, everything except your allowed apps will be blocked."
+        setupDesc.text = "After ${fmtMin(pendingLimitMin)} of screen time, the apps you chose will be blocked."
     }
 
     private fun showLimitDialog() {
@@ -573,7 +589,7 @@ class MainActivity : Activity() {
         }
         AlertDialog.Builder(this, dialogTheme())
             .setTitle("Start blocking?")
-            .setMessage("Everything except your allowed apps will be blocked for ${fmtMin(timerMin)}. You can't cancel it.")
+            .setMessage("The apps you chose will be blocked for ${fmtMin(timerMin)}. You can't cancel it.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Start") { _, _ ->
                 prefs.edit()
@@ -649,7 +665,17 @@ class MainActivity : Activity() {
         binding = true
         igSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_BLOCK_HOME, true)
         adSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_ADBLOCK, false)
+        guardSwitch.isChecked = Guard.isArmed(prefs)
         binding = false
+
+        // uninstall protection status
+        if (!Guard.isArmed(prefs)) {
+            guardStatus.text = "Off. Anyone can uninstall the app"
+        } else if (Guard.isUnlocked(prefs)) {
+            guardStatus.text = "On. Unlocked for ${Guard.unlockLeftMs(prefs) / 60000 + 1} more min"
+        } else {
+            guardStatus.text = "On. Uninstalling needs your answer. Tap here to unlock"
+        }
 
         // ad blocker status
         val adOn = prefs.getBoolean(ScrollBlockerService.KEY_ADBLOCK, false)
@@ -665,7 +691,6 @@ class MainActivity : Activity() {
         timerStatus.text = if (lockUntil > 0L) "Blocked until ${timeText(lockUntil)}" else ""
         startTimerBtn.alpha = if (lockUntil > 0L) 0.4f else 1f
 
-        // helps you find the package name of an allowed app that got blocked by mistake
         val last = prefs.getString(ScrollBlockerService.KEY_LAST_BLOCKED, null)
         lastBlocked.text = if (last != null) "Last blocked app: $last" else ""
     }
@@ -687,22 +712,10 @@ class MainActivity : Activity() {
         }
         col.addView(tv("Choose apps", 22f, TEXT, true), lp(8))
 
-        val chipRow = LinearLayout(this)
-        chipRow.orientation = LinearLayout.HORIZONTAL
-        modeAllChip = tv("Block all except ticked", 14f, TEXT, true)
-        modeOnlyChip = tv("Block only ticked", 14f, TEXT, true)
-        modeAllChip.gravity = Gravity.CENTER
-        modeOnlyChip.gravity = Gravity.CENTER
-        modeAllChip.setPadding(0, dp(12), 0, dp(12))
-        modeOnlyChip.setPadding(0, dp(12), 0, dp(12))
-        modeAllChip.setOnClickListener { setMode(ScrollBlockerService.MODE_ALL_EXCEPT) }
-        modeOnlyChip.setOnClickListener { setMode(ScrollBlockerService.MODE_ONLY_CHOSEN) }
-        chipRow.addView(modeAllChip, weight(right = 8))
-        chipRow.addView(modeOnlyChip, weight())
-        col.addView(chipRow, lp(14))
-
-        modeInfo = tv("", 13f, GREY)
-        col.addView(modeInfo, lp(10))
+        col.addView(
+            tv("Tick the apps you want blocked. They are blocked during a lock (the time limit or the timer).", 13f, GREY),
+            lp(10)
+        )
 
         alwaysSwitch = greySwitch()
         alwaysSwitch.setOnCheckedChangeListener { _, on ->
@@ -737,28 +750,7 @@ class MainActivity : Activity() {
         return scroll
     }
 
-    private fun setMode(m: Int) {
-        if (lockBlocked()) return
-        prefs.edit().putInt(ScrollBlockerService.KEY_MODE, m).apply()
-        updateModeUi()
-    }
-
-    private fun styleChip(chip: TextView, selected: Boolean) {
-        chip.background = rounded(if (selected) TEXT else CARD2, 18)
-        chip.setTextColor(if (selected) BG else TEXT)
-    }
-
     private fun updateModeUi() {
-        val m = prefs.getInt(ScrollBlockerService.KEY_MODE, ScrollBlockerService.MODE_ALL_EXCEPT)
-        val only = m == ScrollBlockerService.MODE_ONLY_CHOSEN
-        styleChip(modeAllChip, !only)
-        styleChip(modeOnlyChip, only)
-        modeInfo.text = if (only) {
-            "Only the apps you tick below are blocked."
-        } else {
-            "During a lock everything is blocked except the built-in allowed apps, payment apps and the apps you tick below."
-        }
-        alwaysRow.visibility = if (only) View.VISIBLE else View.GONE
         binding = true
         alwaysSwitch.isChecked = prefs.getBoolean(ScrollBlockerService.KEY_CHOSEN_ALWAYS, false)
         binding = false
@@ -781,7 +773,7 @@ class MainActivity : Activity() {
 
     private fun showApps(items: List<AppItem>) {
         appsList.removeAllViews()
-        val chosen = HashSet(prefs.getStringSet(ScrollBlockerService.KEY_CHOSEN, emptySet()) ?: emptySet())
+        val chosen = ScrollBlockerService.chosenApps(prefs)
         for (item in items) {
             val row = rowBox()
             val icon = ImageView(this)
@@ -809,9 +801,71 @@ class MainActivity : Activity() {
     }
 
     private fun toggleChosen(pkg: String, on: Boolean) {
-        val set = HashSet(prefs.getStringSet(ScrollBlockerService.KEY_CHOSEN, emptySet()) ?: emptySet())
+        val set = HashSet(ScrollBlockerService.chosenApps(prefs))
         if (on) set.add(pkg) else set.remove(pkg)
         prefs.edit().putStringSet(ScrollBlockerService.KEY_CHOSEN, set).apply()
+    }
+
+    // ---- Uninstall protection --------------------------------------------------------
+
+    private fun adminComponent() = ComponentName(this, AdminReceiver::class.java)
+
+    private fun onGuardToggle(on: Boolean) {
+        if (on) {
+            askSecretAnswer()
+        } else if (Guard.isUnlocked(prefs)) {
+            prefs.edit().putBoolean(Guard.KEY_ON, false).apply()
+            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            if (dpm.isAdminActive(adminComponent())) dpm.removeActiveAdmin(adminComponent())
+            Toast.makeText(this, "Uninstall protection is off", Toast.LENGTH_SHORT).show()
+            refresh()
+        } else {
+            Toast.makeText(this, "Answer the quiz first, then switch it off", Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, QuizActivity::class.java))
+            refresh()
+        }
+    }
+
+    private fun askSecretAnswer() {
+        val input = EditText(this)
+        input.hint = "Your favourite app"
+        input.setSingleLine()
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Set your secret answer")
+            .setMessage("Question: ${Guard.QUESTION}\n\nYou will need this answer to uninstall or switch off Scroll Blocker. Remember it.")
+            .setView(input)
+            .setOnCancelListener { refresh() }
+            .setNegativeButton("Cancel") { _, _ -> refresh() }
+            .setPositiveButton("Save") { _, _ ->
+                val answer = input.text.toString().trim()
+                if (answer.isEmpty()) {
+                    Toast.makeText(this, "Type an answer first", Toast.LENGTH_SHORT).show()
+                } else {
+                    prefs.edit()
+                        .putString(Guard.KEY_HASH, Guard.hash(answer))
+                        .putBoolean(Guard.KEY_ON, true)
+                        // short free window so the Android pop-up that follows is not blocked
+                        .putLong(Guard.KEY_UNLOCK_UNTIL, System.currentTimeMillis() + 2 * 60 * 1000L)
+                        .apply()
+                    requestAdmin()
+                }
+                refresh()
+            }
+            .show()
+    }
+
+    /** Makes Android itself refuse to uninstall the app while this is active. */
+    private fun requestAdmin() {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        if (!dpm.isAdminActive(adminComponent())) {
+            val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+            intent.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent())
+            intent.putExtra(
+                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                "This stops the app from being removed without answering your question."
+            )
+            startActivity(intent)
+        }
     }
 
     // ---- Ad blocker (system-wide, through Private DNS) -------------------------------
