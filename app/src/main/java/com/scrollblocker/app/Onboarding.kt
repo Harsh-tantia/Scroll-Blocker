@@ -10,8 +10,10 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 
 /** The pictures on the intro slides, drawn in code (white and grey only, follows night mode). */
 class IllustrationView(context: Context) : View(context) {
@@ -361,5 +363,50 @@ class OnboardingView(context: Context, private val onDone: () -> Unit) : LinearL
         back.visibility = if (index == 0) View.INVISIBLE else View.VISIBLE
         skip.visibility = if (index == titles.size - 1) View.INVISIBLE else View.VISIBLE
         next.text = if (index == titles.size - 1) "Get started" else "Next"
+    }
+}
+
+/** A vertical layout that reports left / right swipes (used to change pages without buttons). */
+class SwipeLayout(context: Context) : LinearLayout(context) {
+
+    var onSwipe: ((Int) -> Unit)? = null
+
+    private var downX = 0f
+    private var downY = 0f
+    private var swiping = false
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop * 2
+    private val minDistance = 60 * resources.displayMetrics.density
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x
+                downY = e.y
+                swiping = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = e.x - downX
+                val dy = e.y - downY
+                if (!swiping && abs(dx) > slop && abs(dx) > abs(dy) * 1.5f) swiping = true
+            }
+        }
+        return swiping
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x
+                downY = e.y
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val dx = e.x - downX
+                if (swiping && abs(dx) > minDistance) onSwipe?.invoke(if (dx < 0f) 1 else -1)
+                swiping = false
+            }
+            MotionEvent.ACTION_CANCEL -> swiping = false
+        }
+        return true
     }
 }
