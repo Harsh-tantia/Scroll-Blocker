@@ -17,7 +17,7 @@ No login, no internet access, no third-party libraries. Nothing leaves your phon
 - **Ad blocker.** See below.
 - **Night mode.** The moon/sun button at the top left.
 - **Intro slides.** Four slides explain the app the first time you open it, the last one says that no data is saved. Tap the app title to see them again.
-- **No scrolling.** Every screen fits on one page. The app list is split into pages with Previous / Next.
+- **No scrolling.** Every screen fills the display. On the Apps tab swipe left or right for more apps, or use the search box.
 
 Settings and the app list cannot be changed while a lock is running.
 
