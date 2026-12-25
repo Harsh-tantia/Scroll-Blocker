@@ -23,11 +23,11 @@ class ScrollBlockerService : AccessibilityService() {
     private var lastActionAt = 0L
     private var lastScanAt = 0L
     private var lastLockActionAt = 0L
-    private var lastPaymentAt = 0L
+    private var lastGuardScanAt = 0L
+    private var lastGuardAt = 0L
     private var receiverRegistered = false
 
     // Cached settings (updated when you change them in the app)
-    private var mode = MODE_ALL_EXCEPT
     private var chosen: Set<String> = emptySet()
     private var chosenAlways = false
 
@@ -39,14 +39,13 @@ class ScrollBlockerService : AccessibilityService() {
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
             KEY_ENABLED, KEY_LIMIT_ENABLED, KEY_LOCK_UNTIL -> applyState()
-            KEY_MODE, KEY_CHOSEN, KEY_CHOSEN_ALWAYS -> loadSettings()
+            KEY_CHOSEN, KEY_CHOSEN_ALWAYS -> loadSettings()
         }
     }
 
     private fun loadSettings() {
         val p = prefs
-        mode = p.getInt(KEY_MODE, MODE_ALL_EXCEPT)
-        chosen = HashSet(p.getStringSet(KEY_CHOSEN, emptySet()) ?: emptySet())
+        chosen = chosenApps(p)
         chosenAlways = p.getBoolean(KEY_CHOSEN_ALWAYS, false)
     }
 
@@ -136,13 +135,8 @@ class ScrollBlockerService : AccessibilityService() {
     // ---- Blocking rules --------------------------------------------------------------
 
     private fun shouldBlock(pkg: String, locked: Boolean): Boolean {
-        return if (mode == MODE_ONLY_CHOSEN) {
-            // Only the apps you ticked: during a lock, or all the time if that switch is on
-            pkg in chosen && (locked || chosenAlways)
-        } else {
-            // Everything except the allowed apps (built-in list + the ones you ticked), during a lock
-            locked && !isAllowedApp(pkg)
-        }
+        // Only the apps you ticked: during a lock, or all the time if that switch is on
+        return pkg in chosen && (locked || chosenAlways)
     }
 
     private fun enforceBlock(pkg: String, locked: Boolean) {
@@ -160,23 +154,38 @@ class ScrollBlockerService : AccessibilityService() {
         performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
-    private fun isPaymentApp(pkg: String): Boolean {
-        if (pkg in PAYMENT_EXACT) return true
-        return PAYMENT_KEYWORDS.any { pkg.contains(it) }
+    // ---- Uninstall protection (quiz) -------------------------------------------------
+
+    private fun isGuardedPackage(pkg: String): Boolean = GUARDED_KEYWORDS.any { pkg.contains(it) }
+
+    private fun collectText(node: AccessibilityNodeInfo?, sb: StringBuilder, depth: Int = 0) {
+        if (node == null || depth > MAX_DEPTH || sb.length > 8000) return
+        node.text?.let { sb.append(it).append(' ') }
+        node.contentDescription?.let { sb.append(it).append(' ') }
+        for (i in 0 until node.childCount) collectText(node.getChild(i), sb, depth + 1)
     }
 
-    /** Never blocked during a lock: your allowed apps, payment/banking apps and the system parts the phone needs. */
-    private fun isAllowedApp(pkg: String): Boolean {
-        if (pkg == packageName) return true
-        if (pkg in chosen) return true
-        if (pkg in ALLOWED_EXACT) return true
-        if (isPaymentApp(pkg)) return true
-        if (pkg.startsWith("com.android.providers")) return true
-        if (pkg.endsWith(".home")) return true
-        // Bank pages (3-D Secure / OTP) often open in a browser: allow browsers for a few
-        // minutes after a payment or banking app was used.
-        if (pkg in BROWSERS && System.currentTimeMillis() - lastPaymentAt < PAYMENT_GRACE_MS) return true
-        return ALLOWED_KEYWORDS.any { pkg.contains(it) }
+    /** Catches the screens that uninstall, stop or switch off this app and asks the quiz first. */
+    private fun guardScreen(pkg: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastGuardAt < GUARD_COOLDOWN_MS) return false
+        if (now - lastGuardScanAt < GUARD_SCAN_MS) return false
+        lastGuardScanAt = now
+
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != pkg) return false
+        val sb = StringBuilder()
+        collectText(root, sb)
+        val text = sb.toString().lowercase()
+        if (!text.contains("scroll blocker") || !DANGER_WORDS.containsMatchIn(text)) return false
+
+        lastGuardAt = now
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        Toast.makeText(this, "Answer your security question first", Toast.LENGTH_LONG).show()
+        runCatching {
+            startActivity(Intent(this, QuizActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        return true
     }
 
     // ---- Service lifecycle -----------------------------------------------------------
@@ -233,7 +242,10 @@ class ScrollBlockerService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
 
-        if (isPaymentApp(pkg)) lastPaymentAt = System.currentTimeMillis()
+        // Uninstall protection: uninstall / force stop / switch-off screens need the quiz first
+        if (pkg != packageName && Guard.isArmed(prefs) && !Guard.isUnlocked(prefs) && isGuardedPackage(pkg)) {
+            if (guardScreen(pkg)) return
+        }
 
         // App blocking (lock / chosen apps). Works even when the main switch is OFF.
         val locked = isLocked()
@@ -415,13 +427,9 @@ class ScrollBlockerService : AccessibilityService() {
         const val KEY_LOCK_UNTIL = "entertainment_lock_until"
         const val KEY_LOCK_FROM_LIMIT = "lock_from_limit"
         const val KEY_LAST_BLOCKED = "last_blocked_app"
-        const val KEY_MODE = "block_mode"
         const val KEY_CHOSEN = "chosen_apps"
         const val KEY_CHOSEN_ALWAYS = "chosen_always"
         const val KEY_ADBLOCK = "adblock_on"
-
-        const val MODE_ALL_EXCEPT = 0   // block everything except allowed + ticked apps
-        const val MODE_ONLY_CHOSEN = 1  // block only the ticked apps
 
         const val LOCK_MS = 24L * 60 * 60 * 1000      // limit-lock lasts 24 hours
 
@@ -429,80 +437,42 @@ class ScrollBlockerService : AccessibilityService() {
         private const val YOUTUBE = "com.google.android.youtube"
         private const val SNAPCHAT = "com.snapchat.android"
 
-        /** Payment and banking apps are never blocked during a lock. */
-        private val PAYMENT_EXACT = setOf(
-            "in.org.npci.upiapp",                          // BHIM
-            "com.google.android.apps.nbu.paisa.user",      // Google Pay
-            "com.phonepe.app",
-            "net.one97.paytm",
-            "com.dreamplug.androidapp",                    // CRED
-            "com.mobikwik_new",
-            "com.freecharge.android",
-            "com.google.android.apps.walletnfc",
+        /** Apps ticked by default (you can change them in the Apps tab). */
+        private val DEFAULT_CHOSEN = setOf(
+            "com.google.android.youtube",
+            "com.google.android.apps.youtube.music",
+            "com.snapchat.android",
+            "com.facebook.katana",
+            "com.facebook.lite",
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "com.twitter.android",
+            "com.reddit.frontpage",
+            "com.pinterest",
+            "tv.twitch.android.app",
+            "com.netflix.mediaclient",
+            "com.amazon.avod.thirdpartyclient",
+            "in.startv.hotstar",
+            "com.jio.media.ondemand",
+            "com.sonyliv",
+            "com.graymatrix.did",
+            "com.mxtech.videoplayer.ad",
+            "in.mohalla.sharechat",
+            "in.mohalla.video",
         )
 
-        private val PAYMENT_KEYWORDS = listOf(
-            "paisa", "phonepe", "paytm", "bhim", "npci", "upi", "paypal", "wallet",
-            "razorpay", "payu", "juspay", "freecharge", "mobikwik", "dreamplug",
-            "bank", "sbi", "hdfc", "icici", "axis", "kotak", "idfc", "pnb", "indusind",
-            "federal", "unionbank", "canara", "bobworld", "aubank", "yesbank",
+        /** Screens whose text is checked for this app's name + uninstall / stop / switch-off words. */
+        private val GUARDED_KEYWORDS = listOf(
+            "settings", "packageinstaller", "installer", "permissioncontroller", "vending",
+            "securitycenter", "miui", "launcher", "systemui", "samsung", "deviceadmin",
         )
 
-        /** Browsers are allowed for a short time after a payment app, for bank / OTP pages. */
-        private val BROWSERS = setOf(
-            "com.android.chrome",
-            "com.chrome.beta",
-            "org.mozilla.firefox",
-            "com.sec.android.app.sbrowser",
-            "com.brave.browser",
-            "com.microsoft.emmx",
-            "com.opera.browser",
-            "com.mi.globalbrowser",
-            "com.android.browser",
-            "com.google.android.apps.chrome",
+        private val DANGER_WORDS = Regex(
+            "\\b(uninstall|force stop|deactivate|disable|use scroll blocker|stop scroll blocker)\\b"
         )
 
-        private const val PAYMENT_GRACE_MS = 5L * 60 * 1000
-
-        /** Your allowed apps (exact package names) plus system parts the phone needs. */
-        private val ALLOWED_EXACT = setOf(
-            "com.instagram.android",
-            "com.whatsapp",
-            "com.whatsapp.w4b",
-            "com.openai.chatgpt",
-            "com.rapido.passenger",
-            "com.whereismytrain.android",
-            "org.telegram.messenger",
-            "org.telegram.messenger.web",
-            "com.google.android.gm",
-            "com.google.android.apps.meetings",
-            "com.canva.editor",
-            "com.google.android.apps.maps",
-            "com.google.android.apps.adm",
-            "com.google.android.keep",
-            "android",
-            "com.android.systemui",
-            "com.google.android.gms",
-            "com.google.android.gsf",
-            "com.android.phone",
-            "com.android.bluetooth",
-            "com.android.nfc",
-            "com.google.android.webview",
-            "com.android.webview",
-        )
-
-        /**
-         * Phone, Messages, Contacts, Camera, Gallery/Photos, Settings, Calculator, Clock, Calendar,
-         * Notes have different package names on every brand, so they are matched by keyword.
-         */
-        private val ALLOWED_KEYWORDS = listOf(
-            "dialer", "incallui", "telecom", "contacts", "mms", "messaging",
-            "camera", "gallery", "photos", "settings", "calculator", "clock",
-            "calendar", "note",
-            "launcher", "quickstep", "inputmethod", "keyboard", "systemui",
-            "permissioncontroller", "packageinstaller", "documentsui", "intentresolver",
-            "lbe.security", "securitycenter",
-        )
+        private const val GUARD_SCAN_MS = 300L
+        private const val GUARD_COOLDOWN_MS = 1500L
 
         private const val EVENT_TYPES = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
@@ -531,6 +501,15 @@ class ScrollBlockerService : AccessibilityService() {
         // ---- Helpers shared with the app screen ----
 
         private fun today(): String = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+
+        /** The ticked apps. Until you change the list, the default entertainment apps are used. */
+        fun chosenApps(p: SharedPreferences): Set<String> {
+            return if (p.contains(KEY_CHOSEN)) {
+                HashSet(p.getStringSet(KEY_CHOSEN, emptySet()) ?: emptySet())
+            } else {
+                DEFAULT_CHOSEN
+            }
+        }
 
         fun limitMs(p: SharedPreferences): Long = p.getInt(KEY_LIMIT_MIN, 240) * 60_000L
 
