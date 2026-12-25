@@ -218,7 +218,10 @@ class RingView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val w = width.toFloat()
+        val w = minOf(width, height).toFloat()
+        if (w <= 0f) return
+        canvas.save()
+        canvas.translate((width - w) / 2f, (height - w) / 2f)
         val sw = w * 0.06f
         track.strokeWidth = sw
         arc.strokeWidth = sw
@@ -229,5 +232,6 @@ class RingView(context: Context) : View(context) {
         t2.textSize = w * 0.065f
         canvas.drawText(title, w / 2f, w / 2f + t1.textSize * 0.1f, t1)
         canvas.drawText(subtitle, w / 2f, w / 2f + w * 0.16f, t2)
+        canvas.restore()
     }
 }
