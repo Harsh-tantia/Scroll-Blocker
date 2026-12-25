@@ -26,6 +26,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -60,11 +61,8 @@ class MainActivity : Activity() {
     private lateinit var appsPage: View
     private lateinit var appsList: LinearLayout
     private var allApps: List<AppItem> = emptyList()
-    private var pageIdx = 0
-    private lateinit var pageLabel: TextView
     private lateinit var searchBox: EditText
     private var shownApps: List<AppItem> = emptyList()
-    private var perPage = 6
     private var appsLoaded = false
     private lateinit var guardSwitch: Switch
     private lateinit var guardStatus: TextView
@@ -82,6 +80,7 @@ class MainActivity : Activity() {
     private lateinit var blockingInValue: TextView
     private lateinit var useValue: TextView
     private lateinit var container: FrameLayout
+    private lateinit var lastBlocked: TextView
     private var intro: View? = null
 
     // auto block / timer
@@ -123,14 +122,14 @@ class MainActivity : Activity() {
     private fun cardBox(color: Int = CARD): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         background = rounded(color, 22)
-        setPadding(dp(14), dp(14), dp(14), dp(14))
+        setPadding(dp(18), dp(18), dp(18), dp(18))
     }
 
     private fun rowBox(color: Int = CARD): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         background = rounded(color, 22)
-        setPadding(dp(14), dp(14), dp(14), dp(14))
+        setPadding(dp(18), dp(18), dp(18), dp(18))
     }
 
     private fun screenDp(): Float = resources.displayMetrics.heightPixels / resources.displayMetrics.density
@@ -264,12 +263,16 @@ class MainActivity : Activity() {
     private fun buildHome(): View {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(12))
+            setPadding(dp(16), dp(8), dp(16), dp(24))
         }
 
         ring = RingView(this)
         ring.setOnClickListener { onRingTap() }
-        col.addView(ring, LinearLayout.LayoutParams(MATCH, 0, 3f).apply { topMargin = dp(4); bottomMargin = dp(12) })
+        val ringParams = size(250, 250)
+        ringParams.gravity = Gravity.CENTER_HORIZONTAL
+        ringParams.topMargin = dp(16)
+        ringParams.bottomMargin = dp(28)
+        col.addView(ring, ringParams)
 
         // stats card
         blockingInLabel = tv("Blocking in", 13f, GREY)
@@ -281,7 +284,7 @@ class MainActivity : Activity() {
         stats.addView(divider(), size(1, 48))
         stats.addView(IconView(this, IconKind.PHONE, GREY), size(28, 32).apply { leftMargin = dp(14) })
         stats.addView(column(tv("Phone use today", 13f, GREY), useValue), weight(left = 12))
-        col.addView(stats, wlp(0, 1.1f))
+        col.addView(stats, lp())
 
         // Auto Block info
         val autoCard = rowBox()
@@ -293,7 +296,7 @@ class MainActivity : Activity() {
             ),
             weight(left = 14)
         )
-        col.addView(autoCard, wlp(10, 1f))
+        col.addView(autoCard, lp(16))
 
         // Ad blocker card
         adSwitch = greySwitch()
@@ -319,7 +322,7 @@ class MainActivity : Activity() {
         adCard.addView(adTag, size(38, 38))
         adCard.addView(column(tv("Ad blocker", 19f, TEXT, true), adStatus), weight(left = 14, right = 8))
         adCard.addView(adSwitch)
-        col.addView(adCard, wlp(10, 1f))
+        col.addView(adCard, lp(12))
 
         // Uninstall protection card
         guardSwitch = greySwitch()
@@ -336,15 +339,34 @@ class MainActivity : Activity() {
         guardCard.addView(IconView(this, IconKind.CHECK, GREY), size(38, 38))
         guardCard.addView(column(tv("Uninstall protection", 19f, TEXT, true), guardStatus), weight(left = 14, right = 8))
         guardCard.addView(guardSwitch)
-        col.addView(guardCard, wlp(10, 1f))
+        col.addView(guardCard, lp(12))
 
-        return col
+        // footer
+        val footer = LinearLayout(this)
+        footer.orientation = LinearLayout.HORIZONTAL
+        footer.gravity = Gravity.CENTER_VERTICAL
+        footer.addView(divider(), LinearLayout.LayoutParams(0, dp(1), 1f))
+        val footerText = tv("Stay focused. Be productive.", 16f, GREY)
+        val footerParams = LinearLayout.LayoutParams(WRAP, WRAP)
+        footerParams.leftMargin = dp(14)
+        footerParams.rightMargin = dp(14)
+        footer.addView(footerText, footerParams)
+        footer.addView(divider(), LinearLayout.LayoutParams(0, dp(1), 1f))
+        col.addView(footer, lp(32))
+
+        lastBlocked = tv("", 12f, GREY)
+        lastBlocked.gravity = Gravity.CENTER
+        col.addView(lastBlocked, lp(16))
+
+        val scroll = ScrollView(this)
+        scroll.addView(col)
+        return scroll
     }
 
     private fun buildAuto(): View {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(12))
+            setPadding(dp(16), dp(8), dp(16), dp(24))
         }
 
         // Timer | Auto Block tabs
@@ -367,10 +389,12 @@ class MainActivity : Activity() {
 
         autoPanel = buildAutoPanel()
         timerPanel = buildTimerPanel()
-        col.addView(autoPanel, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        col.addView(timerPanel, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        col.addView(autoPanel)
+        col.addView(timerPanel)
 
-        return col
+        val scroll = ScrollView(this)
+        scroll.addView(col)
+        return scroll
     }
 
     private fun buildAutoPanel(): LinearLayout {
@@ -381,7 +405,7 @@ class MainActivity : Activity() {
         val setup = rowBox()
         setup.addView(IconView(this, IconKind.BOLT, LIGHT), size(34, 34))
         setup.addView(column(tv("Auto Block Setup", 20f, TEXT, true), setupDesc), weight(left = 14))
-        panel.addView(setup, wlp(12, 1f))
+        panel.addView(setup, lp(16))
 
         limitValue = tv("4h 0m", 30f, TEXT, true)
         val limitRow = rowBox(CARD2)
@@ -389,7 +413,7 @@ class MainActivity : Activity() {
         limitRow.addView(IconView(this, IconKind.CLOCK, GREY), size(36, 36))
         limitRow.addView(column(limitValue, tv("Set time limit", 14f, GREY)), weight(left = 14))
         limitRow.addView(IconView(this, IconKind.CHEVRON, GREY), size(24, 24))
-        panel.addView(limitRow, wlp(10, 1f))
+        panel.addView(limitRow, lp(12))
 
 
         igSwitch = greySwitch()
@@ -405,13 +429,8 @@ class MainActivity : Activity() {
             weight(right = 10)
         )
         igCard.addView(igSwitch)
-        panel.addView(igCard, wlp(10, 1f))
+        panel.addView(igCard, lp(12))
 
-        val infoCard = rowBox()
-        infoCard.addView(
-            tv("Once the limit is reached, the apps you chose are blocked for 24 hours. It can't be paused or undone.", 13f, GREY)
-        )
-        panel.addView(infoCard, wlp(10, 1f))
 
         val save = tv("Save Settings", 18f, TEXT, true)
         save.gravity = Gravity.CENTER
@@ -426,7 +445,13 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
             refresh()
         }
-        panel.addView(save, wlp(14, 0.7f))
+        panel.addView(save, lp(18))
+
+        val infoCard = rowBox()
+        infoCard.addView(
+            tv("Once the limit is reached, the apps you chose are blocked for 24 hours. It can't be paused or undone.", 13f, GREY)
+        )
+        panel.addView(infoCard, lp(12))
 
         return panel
     }
@@ -436,7 +461,6 @@ class MainActivity : Activity() {
         panel.orientation = LinearLayout.VERTICAL
 
         val card = cardBox()
-        card.gravity = Gravity.CENTER_VERTICAL
         card.addView(tv("Block now", 20f, TEXT, true))
         card.addView(
             tv("Blocks the apps you chose for the time you pick. It can't be cancelled.", 14f, GREY),
@@ -469,7 +493,7 @@ class MainActivity : Activity() {
         timerStatus.gravity = Gravity.CENTER
         card.addView(timerStatus, lp(12))
 
-        panel.addView(card, wlp(12, 1f))
+        panel.addView(card, lp(16))
         updateChips()
         return panel
     }
@@ -674,6 +698,10 @@ class MainActivity : Activity() {
         // timer tab
         timerStatus.text = if (lockUntil > 0L) "Blocked until ${timeText(lockUntil)}" else ""
         startTimerBtn.alpha = if (lockUntil > 0L) 0.4f else 1f
+
+        // helps you find the package name of an app that was blocked
+        val last = prefs.getString(ScrollBlockerService.KEY_LAST_BLOCKED, null)
+        lastBlocked.text = if (last != null) "Last blocked app: $last" else ""
     }
 
     // ---- Apps tab --------------------------------------------------------------------
@@ -687,12 +715,16 @@ class MainActivity : Activity() {
     }
 
     private fun buildApps(): View {
-        val col = SwipeLayout(this)
-        col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(16), dp(8), dp(16), dp(12))
-        col.onSwipe = { dir -> changePage(dir) }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(24))
+        }
+        col.addView(tv("Choose apps", 22f, TEXT, true), lp(8))
 
-        col.addView(tv("Choose apps", 22f, TEXT, true), lp(4))
+        col.addView(
+            tv("Tick the apps you want blocked. They are blocked during a lock (the time limit or the timer).", 13f, GREY),
+            lp(10)
+        )
 
         searchBox = EditText(this)
         searchBox.hint = "Search apps"
@@ -709,7 +741,7 @@ class MainActivity : Activity() {
                 applyFilter()
             }
         })
-        col.addView(searchBox, lp(8))
+        col.addView(searchBox, lp(10))
 
         alwaysSwitch = greySwitch()
         alwaysSwitch.setOnCheckedChangeListener { _, on ->
@@ -724,56 +756,30 @@ class MainActivity : Activity() {
             }
         }
         alwaysRow = rowBox()
-        alwaysRow.setPadding(dp(14), dp(8), dp(14), dp(8))
         alwaysRow.addView(
             column(
-                tv("Block ticked apps all the time", 16f, TEXT, true),
-                tv("Off = only during a lock", 12f, GREY)
+                tv("Block them all the time", 16f, TEXT, true),
+                tv("Off = only during a lock. On = blocked right now too.", 13f, GREY)
             ),
             weight(right = 10)
         )
         alwaysRow.addView(alwaysSwitch)
-        col.addView(alwaysRow, lp(8))
+        col.addView(alwaysRow, lp(12))
 
         appsList = LinearLayout(this)
         appsList.orientation = LinearLayout.VERTICAL
         appsList.addView(tv("Loading apps...", 14f, GREY))
-        // The list fills the space that is left. How many apps fit is worked out from its height.
-        appsList.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
-            val h = bottom - top
-            if (h > 0 && h != oldBottom - oldTop) {
-                val n = (h / dp(62)).coerceIn(3, 12)
-                if (n != perPage) {
-                    perPage = n
-                    appsList.post { renderPage() }
-                }
-            }
-        }
-        col.addView(appsList, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(8) })
+        col.addView(appsList, lp(8))
 
-        pageLabel = tv("", 13f, GREY)
-        pageLabel.gravity = Gravity.CENTER
-        col.addView(pageLabel, lp(6))
-
-        return col
+        val scroll = ScrollView(this)
+        scroll.addView(col)
+        return scroll
     }
 
     private fun applyFilter() {
         val q = searchBox.text.toString().trim().lowercase()
         shownApps = if (q.isEmpty()) allApps else allApps.filter { it.name.lowercase().contains(q) }
-        pageIdx = 0
         renderPage()
-    }
-
-    private fun pageCount(): Int = maxOf(1, (shownApps.size + perPage - 1) / perPage)
-
-    /** Swipe left = next page, swipe right = previous page. */
-    private fun changePage(dir: Int) {
-        val target = pageIdx + dir
-        if (target >= 0 && target < pageCount()) {
-            pageIdx = target
-            renderPage()
-        }
     }
 
     private fun updateModeUi() {
@@ -800,25 +806,19 @@ class MainActivity : Activity() {
     private fun showApps(items: List<AppItem>) {
         allApps = items
         shownApps = items
-        pageIdx = 0
         renderPage()
     }
 
+    /** Draws the whole list of apps (the page scrolls). */
     private fun renderPage() {
         appsList.removeAllViews()
-        val per = perPage
-        val pages = pageCount()
-        if (pageIdx >= pages) pageIdx = pages - 1
         val chosen = ScrollBlockerService.chosenApps(prefs)
-        val from = pageIdx * per
-        val to = minOf(shownApps.size, from + per)
-        for (i in from until to) {
-            val item = shownApps[i]
+        for (item in shownApps) {
             val row = rowBox()
-            row.setPadding(dp(14), dp(6), dp(14), dp(6))
+            row.setPadding(dp(14), dp(10), dp(14), dp(10))
             val icon = ImageView(this)
             icon.setImageDrawable(item.icon)
-            row.addView(icon, size(38, 38))
+            row.addView(icon, size(40, 40))
             row.addView(tv(item.name, 16f, TEXT), weight(left = 14, right = 8))
             val cb = CheckBox(this)
             cb.buttonTintList = ColorStateList.valueOf(TEXT)
@@ -836,13 +836,8 @@ class MainActivity : Activity() {
             }
             row.setOnClickListener { cb.toggle() }
             row.addView(cb)
-            appsList.addView(row, wlp(if (i == from) 0 else 6, 1f))
+            appsList.addView(row, lp(8))
         }
-        // empty slots keep the rows the same height on the last page
-        for (k in (to - from) until per) {
-            appsList.addView(View(this), wlp(if (k == 0) 0 else 6, 1f))
-        }
-        pageLabel.text = "Swipe left or right for more apps   ${pageIdx + 1} / $pages"
     }
 
     private fun toggleChosen(pkg: String, on: Boolean) {
